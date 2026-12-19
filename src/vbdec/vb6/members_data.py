@@ -16,6 +16,7 @@ IIDS: dict[str, str] = {
     "FCFB3D22-A0FA-1068-A738-08002B3371B5": "Global",
     "33AD4F49-6699-11CF-B70C-00AA0060D393": "Clipboard",
     "33AD4F79-6699-11CF-B70C-00AA0060D393": "App",
+    "A4C466B8-499F-101B-BB78-00AA00383CBB": "ErrObject",
 }
 
 # IUnknown + IDispatch, shared by every interface.
@@ -63,8 +64,8 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
     "ComboBox": {
         0xA8: ("Text", "get"),
         0xAC: ("Text", "let"),
-        0xE8: ("List", "get"),
-        0xF8: ("ListCount", "get"),
+        0xE8: ("ListCount", "get"),
+        0xF8: ("List", "get"),
         0x140: ("Tag", "get"),
         0x144: ("Tag", "let"),
         0x1E8: ("Clear", "method"),
@@ -93,8 +94,25 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
     },
     "Clipboard": {
         0x50: ("Clear", "method"),
-        0x5C: ("GetText", "method"),
+        0x5C: ("GetText", "get"),  # a method that returns the text: an out parameter last
         0x60: ("SetText", "method"),
+    },
+    # VBA's Err object (rtcErrObj). Number, Description and Clear were measured;
+    # the rest follow the interface's member order.
+    "ErrObject": {
+        0x1C: ("Number", "get"),
+        0x20: ("Number", "let"),
+        0x24: ("Source", "get"),
+        0x28: ("Source", "let"),
+        0x2C: ("Description", "get"),
+        0x30: ("Description", "let"),
+        0x34: ("HelpFile", "get"),
+        0x38: ("HelpFile", "let"),
+        0x3C: ("HelpContext", "get"),
+        0x40: ("HelpContext", "let"),
+        0x44: ("Raise", "method"),
+        0x48: ("Clear", "method"),
+        0x4C: ("LastDllError", "get"),
     },
     "App": {
         0xB8: ("Major", "get"),

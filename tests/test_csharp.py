@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from vbdec.convert.csharp import ModuleConverter, ModuleSymbols, ProjectSymbols, form_controls
+from vbdec.convert.csharp import ModuleConverter, ModuleSymbols, ProjectSymbols
 from vbdec.convert.project import ProjectConverter, convert_source_text, decompiled_sources
 from vbdec.vb6.procedures import collect_procedures
 from vbdec.vb6.project import open_file
@@ -105,10 +105,10 @@ def test_designer_from_compiled_form():
     assert "this.cmdClose.Click += (s, e) => cmdClose_Click();" in d
 
 
-def _real_project(stem):
+def _real_project(stem, decompiled_only=False):
     p = open_file(os.path.join(SAMPLES, f"{stem}.exe"))
     src = decompiled_sources(p, collect_procedures(p))
-    for f in glob.glob(os.path.join(SAMPLES, f"{stem}.*.frm")):
+    for f in [] if decompiled_only else glob.glob(os.path.join(SAMPLES, f"{stem}.*.frm")):
         with open(f, encoding="latin-1") as fh:
             src[f.split(".")[-2]] = fh.read()
     return ProjectConverter(p, src)
@@ -124,9 +124,11 @@ WINDESKTOP = os.path.expanduser("~/.nuget/packages/microsoft.windowsdesktop.app.
 
 @pytest.mark.skipif(not shutil.which("dotnet") or not os.path.isdir(WINDESKTOP),
                     reason="needs the .NET SDK and the WinForms reference assemblies")
+@pytest.mark.parametrize("decompiled_only", [False, True], ids=["source", "decompiled"])
 @pytest.mark.parametrize("stem", ["UUID2", "HexScroll", "PassGen"])
-def test_generated_csharp_compiles(stem, tmp_path):
-    conv = _real_project(stem)
+def test_generated_csharp_compiles(stem, decompiled_only, tmp_path):
+    """C# from the original .frm code, and C# from the code decompiled out of the EXE."""
+    conv = _real_project(stem, decompiled_only)
     for name, text in conv.files().items():
         if not name.endswith(".csproj"):
             (tmp_path / name).write_text(text)

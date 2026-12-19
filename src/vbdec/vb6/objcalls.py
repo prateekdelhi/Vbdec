@@ -78,6 +78,11 @@ class CallInfo:
     invoke: str = ""  # get / let / set / method
     procedure: Procedure | None = None  # a call to one of the program's own procedures
 
+    @property
+    def shown(self) -> bool:
+        """Worth a note in the Assembly view (control accessors are not)."""
+        return self.invoke != "control"
+
 
 @dataclass
 class ObjectLayout:
@@ -150,11 +155,15 @@ class ObjectCallResolver:
 
     # ---- set-up ------------------------------------------------------------------------
     def _imports(self) -> dict[int, str]:
+        from ..native.runtime import import_name
+
         out = {}
         for entry in getattr(self.img.pe, "DIRECTORY_ENTRY_IMPORT", []) or []:
+            dll = entry.dll.decode("latin-1") if entry.dll else ""
             for imp in entry.imports:
-                if imp.name:
-                    out[imp.address] = imp.name.decode("latin-1")
+                name = import_name(dll, imp.name.decode("latin-1") if imp.name else None, imp.ordinal)
+                if name:
+                    out[imp.address] = name
         return out
 
     def _layout(self, obj: VBObject, procs: list[Procedure]) -> ObjectLayout:
@@ -174,8 +183,10 @@ class ObjectCallResolver:
         links = method_links(self.img, obj) if self.project.is_native else []
         skip = max(len(links) - len(obj.methods), 0)
         lay.method_base = self._method_base(obj, kind, skip)
+        names = {v.dispid: v.name for v in obj.public_vars}
         for i in range(skip):  # public variables: a get/let pair each
-            lay.variables[lay.method_base + 4 * i] = (f"Var{i // 2 + 1}", "get" if i % 2 == 0 else "let")
+            lay.variables[lay.method_base + 4 * i] = (names.get(i // 2, f"Var{i // 2 + 1}"),
+                                                      "get" if i % 2 == 0 else "let")
         for pr in procs:
             if pr.obj is obj and pr.method_index is not None:
                 lay.methods[lay.method_base + 4 * pr.method_index] = pr
@@ -346,6 +357,8 @@ class ObjectCallResolver:
             regs.pop("eax", None)
             if name == "__vbaHresultCheckObj":
                 hresult_calls.add(ln.address)
+            elif name == "rtcErrObj":
+                regs["eax"] = ObjRef("obj", "Err", "ErrObject")
             elif name in ("__vbaObjSet", "__vbaObjSetAddref") and len(stack) >= 2:
                 obj, dest = stack[-2], stack[-1]
                 if obj is not None and obj.kind == "ctlref":
@@ -385,7 +398,8 @@ class ObjectCallResolver:
                 if target.kind != "me":
                     cname = f"{target.name}.{cname}"
                 regs["eax"] = ObjRef("ctlref", cname, ctype)
-                return None  # the accessor itself is noise; its use gets the note
+                # the accessor itself is not shown (its use is); the decompiler needs it
+                return CallInfo(ln.address, cname, cname, "", "control")
             if off in lay.methods:
                 pr = lay.methods[off]
                 return CallInfo(ln.address, f"{target.name}.{pr.name}", target.name, pr.name, "method", pr)

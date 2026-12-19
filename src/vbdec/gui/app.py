@@ -56,7 +56,7 @@ from ..vb6.forms import FormControl
 from ..vb6.frm import write_frm
 from ..vb6.procedures import Procedure, collect_procedures
 from ..vb6.project import NotVBError, VBObject, VBProject, open_file
-from ..vb6.source import procedure_source
+from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
 from .patchpanel import PatchController
@@ -183,6 +183,7 @@ class MainWindow(QMainWindow):
         self._current_proc: Procedure | None = None
         self._asm_lines: dict = {}
         self.calls = None  # ObjectCallResolver for native code
+        self.sources: SourceBuilder | None = None  # decompiled VB per procedure
         self.typelib_path: str | None = None
         self._notes: dict = {}
         self.setWindowTitle("vbdec")
@@ -323,7 +324,9 @@ class MainWindow(QMainWindow):
         if not folder:
             return
         try:
-            files = export_project(self.project, folder)
+            from ..vb6.source import object_sources
+
+            files = export_project(self.project, folder, object_sources(self.sources) if self.sources else None)
         except OSError as exc:
             QMessageBox.critical(self, "Export failed", str(exc))
             return
@@ -336,7 +339,8 @@ class MainWindow(QMainWindow):
         if not folder:
             return
         try:
-            files = export_csharp(self.project, self.procs, folder)
+            files = export_csharp(self.project, self.procs, folder,
+                                  decompiled_sources(self.project, self.procs, self.sources))
         except OSError as exc:
             QMessageBox.critical(self, "Export failed", str(exc))
             return
@@ -364,13 +368,13 @@ class MainWindow(QMainWindow):
     def _show_cs_for_proc(self, pr: Procedure) -> None:
         if self.cs_conv is None:
             return
-        vb = procedure_source(pr)
+        vb = procedure_source(pr, self.sources)
         try:
             cs = self.cs_conv.module(pr.obj.name).procedure_source(pr.name)
         except Exception as exc:  # the translation must never break browsing
             cs = f"// could not translate: {exc}\n"
-        self.cs_pane.show_code(vb, cs, f"Visual Basic  ({pr.qualified_name})", "C#",
-                               "Procedure bodies are translated once body decompilation lands.")
+        note = "" if pr.kind == "native" else "P-Code bodies are translated once P-Code decompilation lands."
+        self.cs_pane.show_code(vb, cs, f"Visual Basic  ({pr.qualified_name})", "C#", note)
 
     def _show_cs_for_object(self, obj: VBObject) -> None:
         if self.cs_conv is None:
@@ -378,7 +382,10 @@ class MainWindow(QMainWindow):
         vb_parts = []
         if obj.form is not None:
             vb_parts.append(write_frm(obj.name, obj.form)[0].replace("\r\n", "\n"))
-        vb_parts += [procedure_source(pr) for pr in self.procs if pr.obj is obj]
+        if self.sources is not None:
+            vb_parts.append(self.sources.object_code(obj))
+        else:
+            vb_parts += [procedure_source(pr) for pr in self.procs if pr.obj is obj]
         try:
             cs = self.cs_conv.code(obj.name)
             designer = self.cs_conv.designer(obj.name)
@@ -397,10 +404,6 @@ class MainWindow(QMainWindow):
         p = self.project
         self.procs = collect_procedures(p)
         self.disasm = Disassembler(p.image) if p.is_native else None
-        try:
-            self.cs_conv = ProjectConverter(p, decompiled_sources(p, self.procs))
-        except Exception:  # never block loading on the translator
-            self.cs_conv = None
         self.setWindowTitle(f"vbdec - {p.name or path}")
         self.statusBar().showMessage(
             f"{p.vb_version} · {p.code_type} · {len(p.objects)} objects · {len(self.procs)} procedures"
@@ -409,6 +412,7 @@ class MainWindow(QMainWindow):
         self.summary.setPlainText(format_text(p))
         self._asm_lines.clear()
         self._make_resolver()
+        self._make_sources()
         self.current_ip = None
         self.debug.project_loaded()
         self.patch.project_loaded()
@@ -475,7 +479,7 @@ class MainWindow(QMainWindow):
     def _show_proc(self, pr: Procedure) -> None:
         self._current_proc = pr
         self.title.setText(f"RECONSTRUCTED SOURCE   {pr.qualified_name}")
-        self.source.setPlainText(procedure_source(pr))
+        self.source.setPlainText(procedure_source(pr, self.sources))
         self._show_cs_for_proc(pr)
         self.refresh_assembly()
 
@@ -504,6 +508,22 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # naming is a help, never a reason to fail loading
             self.statusBar().showMessage(f"Object calls are not named: {exc}")
 
+    def _make_sources(self) -> None:
+        """Decompiled VB for the Source tab, and the C# translation built from it."""
+        p = self.project
+        self.sources = None
+        self.cs_conv = None
+        if p is None:
+            return
+        try:
+            self.sources = SourceBuilder(p, self.procs, resolver=self.calls)
+        except Exception as exc:  # the Source tab then shows declarations only
+            self.statusBar().showMessage(f"Procedures are not decompiled: {exc}")
+        try:
+            self.cs_conv = ProjectConverter(p, decompiled_sources(p, self.procs, self.sources))
+        except Exception:  # never block loading on the translator
+            self.cs_conv = None
+
     def _typelib_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Load VB6 type library", "", "Type libraries (*.olb *.tlb *.dll *.ocx);;All files (*)")
@@ -516,6 +536,7 @@ class MainWindow(QMainWindow):
             return
         self.typelib_path = path
         self._make_resolver()
+        self._make_sources()
         self.statusBar().showMessage(f"Member names from {path}")
         self.refresh_assembly()
 
@@ -555,7 +576,7 @@ class MainWindow(QMainWindow):
             if ln.address == focus:
                 target_line = len(out)
             edited = "   ✎ patched" if ln.address in patched else ""
-            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text(note.text if (note := notes.get(ln.address)) else '')}{edited}")
+            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text(note.text if (note := notes.get(ln.address)) and note.shown else '')}{edited}")
         bar = self.asm.verticalScrollBar().value()
         self.asm.setPlainText("\n".join(out))
         if target_line is not None:

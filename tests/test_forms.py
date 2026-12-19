@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from vbbuilder import ControlSpec, ObjectSpec, block, build_vb6_exe, vbstr
+from vbbuilder import ControlSpec, ObjectSpec, block, build_vb6_exe
 from vbdec.pe import PEImage
 from vbdec.vb6 import formprops
 from vbdec.vb6.forms import FormError, parse_form_stream

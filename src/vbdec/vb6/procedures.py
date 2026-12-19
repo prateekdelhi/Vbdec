@@ -98,10 +98,13 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
         # Every procedure of a native object has a link thunk, private ones included.
         # The first entries are the get/let accessors of public variables (no code of ours).
         skip = max(len(links) - len(obj.methods), 0)
+        # The links list public procedures first (the ones with names), then private ones,
+        # each group in source order.
+        ordered = [m for m in obj.methods if m.name] + [m for m in obj.methods if not m.name]
         for i, target in enumerate(links):
             if i < skip or not target or target in seen or not img.is_valid_va(target):
                 continue
-            m = obj.methods[i - skip] if i - skip < len(obj.methods) else None
+            m = ordered[i - skip] if i - skip < len(ordered) else None
             name = (m.name if m and m.name else None) or f"Proc_{obj.index}_{i}"
             seen.add(target)
             procs.append(Procedure(obj, name, "native", target, i, False))

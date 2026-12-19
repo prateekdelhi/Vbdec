@@ -14,6 +14,10 @@ def _safe(name: str) -> str:
     return _SAFE.sub("_", name) or "unnamed"
 
 
+def _crlf(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+
 def _handler_notes(obj: VBObject) -> list[str]:
     notes = []
     for c in obj.controls:
@@ -37,8 +41,12 @@ def _method_notes(obj: VBObject) -> list[str]:
     return out
 
 
-def export_project(project: VBProject, out_dir: str) -> list[str]:
-    """Write the project; returns the list of files written."""
+def export_project(project: VBProject, out_dir: str, sources: dict[str, str] | None = None) -> list[str]:
+    """Write the project; returns the list of files written.
+
+    ``sources`` maps object names to decompiled VB code (``vb6.source.object_sources``);
+    objects without code get a list of their procedures instead."""
+    sources = sources or {}
     os.makedirs(out_dir, exist_ok=True)
     written: list[str] = []
     vbp = ["Type=Exe"]
@@ -46,7 +54,7 @@ def export_project(project: VBProject, out_dir: str) -> list[str]:
     def put(name: str, data: bytes | str) -> None:
         path = os.path.join(out_dir, name)
         mode = "wb" if isinstance(data, bytes) else "w"
-        kw = {} if isinstance(data, bytes) else {"encoding": "latin-1", "newline": ""}
+        kw = {} if isinstance(data, bytes) else {"encoding": "latin-1", "errors": "replace", "newline": ""}
         with open(path, mode, **kw) as fh:
             fh.write(data)
         written.append(path)
@@ -55,23 +63,32 @@ def export_project(project: VBProject, out_dir: str) -> list[str]:
         base = _safe(obj.name)
         if obj.form is not None:
             text, frx = write_frm(obj.name, obj.form, _handler_notes(obj))
-            if obj.methods:
+            if sources.get(obj.name):
+                text += "Option Explicit\r\n\r\n" + _crlf(sources[obj.name])
+            elif obj.methods:
                 text += "\r\n' Procedures:\r\n" + "\r\n".join(_method_notes(obj)) + "\r\n"
             put(f"{base}.frm", text)
             if frx:
                 put(f"{base}.frx", frx)
             vbp.append(f"Form={base}.frm")
         elif obj.kind == "Module":
-            body = [f'Attribute VB_Name = "{obj.name}"', "' Procedures (code recovery comes in a later phase):"]
-            put(f"{base}.bas", "\r\n".join(body + _method_notes(obj)) + "\r\n")
+            body = [f'Attribute VB_Name = "{obj.name}"']
+            if sources.get(obj.name):
+                put(f"{base}.bas", "\r\n".join(body) + "\r\n" + _crlf(sources[obj.name]))
+            else:
+                body.append("' Procedures (code recovery comes in a later phase):")
+                put(f"{base}.bas", "\r\n".join(body + _method_notes(obj)) + "\r\n")
             vbp.append(f"Module={obj.name}; {base}.bas")
         elif obj.kind == "Class":
             body = [
                 "VERSION 1.0 CLASS", "BEGIN", "  MultiUse = -1  'True", "END",
                 f'Attribute VB_Name = "{obj.name}"',
-                "' Procedures (code recovery comes in a later phase):",
             ]
-            put(f"{base}.cls", "\r\n".join(body + _method_notes(obj)) + "\r\n")
+            if sources.get(obj.name):
+                put(f"{base}.cls", "\r\n".join(body) + "\r\n" + _crlf(sources[obj.name]))
+            else:
+                body.append("' Procedures (code recovery comes in a later phase):")
+                put(f"{base}.cls", "\r\n".join(body + _method_notes(obj)) + "\r\n")
             vbp.append(f"Class={obj.name}; {base}.cls")
         else:
             vbp.append(f"' {obj.kind} {obj.name} not exported yet")

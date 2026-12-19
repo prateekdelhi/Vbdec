@@ -26,7 +26,7 @@ def _notes(program: str, name: str, tables=None) -> list[str]:
     res = ObjectCallResolver(p, procs, tables)
     pr = next(x for x in procs if x.qualified_name == name)
     out = res.resolve(pr, dis.procedure(pr.address))
-    return [ci.text for _, ci in sorted(out.items()) if ci.invoke != "runtime"]
+    return [ci.text for _, ci in sorted(out.items()) if ci.invoke not in ("runtime", "control")]
 
 
 def test_controls_and_constants():
@@ -53,7 +53,7 @@ def test_own_procedures_by_vtable_slot():
 
 def test_other_forms_and_their_public_variables():
     # chkQuote_Click: frmPassGen.useQuote = chkQuote.Value (the 3rd public variable)
-    assert _notes("PassGen", "frmSpecial.chkQuote_Click") == ["chkQuote.Value", "frmPassGen.Var3 = …"]
+    assert _notes("PassGen", "frmSpecial.chkQuote_Click") == ["chkQuote.Value", "frmPassGen.useQuote = …"]
     # frmPassGen.cmdSpecial_Click: frmSpecial.Visible = True
     assert "frmSpecial.Visible = True" in _notes("PassGen", "frmPassGen.cmdSpecial_Click")
 

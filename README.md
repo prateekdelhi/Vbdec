@@ -22,8 +22,22 @@ CLI and desktop viewer.
   decoding for that control only, and its bytes are kept and reported.
 
 **Code view:** procedures per object, native x86 disassembly (Capstone) with
-runtime/API names and string literals, P-Code byte view. Decompiling procedure
-bodies back to VB statements is the next phase.
+runtime/API names and string literals, P-Code byte view.
+
+**Native code decompiled to VB:** the **Source** tab shows each native
+procedure as Visual Basic: `If`/`ElseIf`/`Else`, `Select Case`, `For`/`Next`
+(also counters the compiler kept in a register), `Do`/`Loop`, `Exit Do`/`For`,
+`On Error GoTo`/`Resume Next` with the handler labels, string concatenation,
+`IIf`, `Mid`/`Len`/`Val`/`Rnd` and the other runtime functions,
+late-bound calls (`CreateObject("WScript.Shell").RegRead(...)`), `Set` for
+objects, the `Err` object, `vbKey*`/`MsgBox` constants, `vbCrLf`, and the real
+names of `Public` variables (`frmPassGen.useExclamation`). Parameters,
+function results and locals get stable names (`p1`, `var_28`); private
+procedures that the compiler left unnamed are `Proc_0_10`. On the three sample
+programs most procedures come out as their original source apart from
+variable names, and the C# translation of the decompiled code compiles.
+`vbdec decompile Program.exe` prints the same; `vbdec export` writes it into
+the `.frm`/`.bas`/`.cls` files. P-Code bodies are not decompiled yet.
 
 **Named object calls (native code):** the Assembly tab names what each
 `call [eax+N]` does: `chkAutomatic.Value`, `tmrAutomatic.Enabled = True`,
@@ -80,6 +94,8 @@ vbdec info --json Program.exe   # machine-readable
 vbdec export Program.exe -o out # write .vbp/.frm/.frx/.bas/.cls
 vbdec export --csharp Program.exe -o out  # C# WinForms project (.csproj)
 vbdec convert Form1.frm         # translate VB6 source to C#
+vbdec decompile Program.exe     # reconstructed VB source (native code)
+vbdec decompile Program.exe cmdOK  # only procedures whose name contains cmdOK
 vbdec disasm Program.exe cmdOK  # annotated assembly of matching procedures
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
@@ -130,6 +146,9 @@ src/vbdec/
   patch.py           edits to a compiled program, saved as a new EXE
   typelib.py         COM type library (MSFT) reader, e.g. for VB6.OLB
   vb6/objcalls.py    names object calls in native code (vtable tracking)
+  native/            native code -> VB: runtime function table, expression
+                     lifter, control-flow structuring, decompiler
+  vb6/source.py      reconstructed source per procedure and per object
   vb6/members*.py    member tables: built in, or from a type library
   convert/           VB6 -> C#: parser, statement/expression translator,
                      WinForms designer writer, project (.csproj) export
@@ -159,6 +178,13 @@ are needed to validate structure layouts against the real compiler output.
 The compiled-form layout follows the public format notes of
 [DeForm6](https://github.com/Stiven-Gjekaj/DeForm6) (MIT), which consolidate
 earlier community research (Semi VB Decompiler and others). No code was copied.
+
+The MSVBVM60 export table (`src/vbdec/data/msvbvm60_exports.csv`: function
+names, ordinals, calling conventions and parameters) comes from the
+[`visualbasic`](https://github.com/BinFlip/visualbasic-rs) Rust crate,
+version 0.2.1, Apache License 2.0 (copy in
+`src/vbdec/data/LICENSE-visualbasic-rs.txt`). vbdec corrects some entries in
+`native/runtime.py`.
 
 Only analyse binaries you own or are authorised to reverse engineer.
 

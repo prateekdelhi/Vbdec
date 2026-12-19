@@ -1721,7 +1721,8 @@ class ModuleConverter:
                 if setter:
                     text, t = setter
                     val = self.coerce(self.ex(rhs), t)
-                    self._simple(text.replace("{0}", base.at(P_ATOM)).replace("{v}", val.text) + ";", comment)
+                    v = val.text if text.endswith(" = {v}") else val.at(P_UNARY)  # a cast or an operator follows
+                    self._simple(text.replace("{0}", base.at(P_ATOM)).replace("{v}", v) + ";", comment)
                     return
         if lhs[0] == "call" and lhs[1][0] in ("mem", "with"):
             base = self.ex(lhs[1][1]) if lhs[1][0] == "mem" else self.with_stack[-1]

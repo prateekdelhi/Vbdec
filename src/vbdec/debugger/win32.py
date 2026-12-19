@@ -15,7 +15,7 @@ import struct
 import sys
 import threading
 from ctypes import wintypes
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable
 
 if sys.platform != "win32":  # pragma: no cover - import guard

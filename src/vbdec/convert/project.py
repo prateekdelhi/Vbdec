@@ -109,14 +109,11 @@ class ProjectConverter:
         return out
 
 
-def decompiled_sources(project: VBProject, procs) -> dict[str, str]:
+def decompiled_sources(project: VBProject, procs, builder=None) -> dict[str, str]:
     """VB text per object from the decompiler's reconstructed procedures."""
-    from ..vb6.source import procedure_source
+    from ..vb6.source import SourceBuilder, object_sources
 
-    by_obj: dict[str, list[str]] = {}
-    for pr in procs:
-        by_obj.setdefault(pr.obj.name, []).append(procedure_source(pr))
-    return {name: "\n".join(parts) for name, parts in by_obj.items()}
+    return object_sources(builder or SourceBuilder(project, procs))
 
 
 def export_csharp(project: VBProject, procs, out_dir: str, sources: dict[str, str] | None = None) -> list[str]:

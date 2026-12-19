@@ -78,6 +78,26 @@ class VBObject:
     methods: list[VBMethod] = field(default_factory=list)
     controls: list[VBControl] = field(default_factory=list)
     form: FormData | None = None
+    public_vars: list["VBPublicVar"] = field(default_factory=list)
+
+
+@dataclass
+class VBPublicVar:
+    """A ``Public`` variable of a form, class or module (its name survives compilation)."""
+
+    name: str
+    dispid: int  # position among the object's public variables (its get/let link pair)
+    offset: int  # where it lives in the object's instance data (Me + offset)
+    type_code: int
+
+    @property
+    def type_name(self) -> str:
+        return PUBLIC_VAR_TYPES.get(self.type_code, "")
+
+
+# Type codes of public variable records, measured on the samples (Integer and String
+# variables). Other types are shown without "As".
+PUBLIC_VAR_TYPES = {0x06: "Integer", 0x10: "String"}
 
 
 @dataclass
@@ -297,6 +317,8 @@ def _parse_object_body(project: VBProject, obj: VBObject) -> None:
             )
         )
 
+    obj.public_vars = _public_vars(img, obj)
+
     if obj.optional and obj.optional.lp_controls and obj.optional.control_count:
         n_ctl = obj.optional.control_count
         if n_ctl > MAX_CONTROLS:
@@ -319,6 +341,34 @@ def _parse_object_body(project: VBProject, obj: VBObject) -> None:
                     if addr:
                         ctl.handlers.append(_decode_stub(img, e, addr, method_addrs))
             obj.controls.append(ctl)
+
+
+def _public_vars(img: PEImage, obj: VBObject) -> list[VBPublicVar]:
+    """Public variables, from the private object descriptor.
+
+    The descriptor holds the variable count at +0x10 and, at +0x20, an array of
+    pointers (one per variable, in declaration order) to 28-byte records:
+    ``name*, 0, 0, dispid, flags, offset, type``."""
+    out: list[VBPublicVar] = []
+    try:
+        if obj.info is None or not obj.info.lp_private_object or not img.is_valid_va(obj.info.lp_private_object):
+            return out
+        base = obj.info.lp_private_object
+        count, table = img.u32(base + 0x10), img.u32(base + 0x20)
+        if not 0 < count <= 4096 or not img.is_valid_va(table):
+            return out
+        for i in range(count):
+            rec = img.u32(table + 4 * i)
+            if not img.is_valid_va(rec):
+                break
+            dispid = img.u32(rec + 12)
+            if dispid >> 16 != 0x4003:
+                break
+            name = _method_name(img, img.u32(rec)) or f"Var{i + 1}"
+            out.append(VBPublicVar(name, dispid & 0xFFFF, img.u32(rec + 20), img.u32(rec + 24)))
+    except PEError:
+        return []
+    return out
 
 
 def _decode_stub(img: PEImage, index: int, stub: int, method_addrs: dict[int, int]) -> VBEventHandler:

@@ -26,6 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     dis.add_argument("file")
     dis.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dis.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
+    dec = sub.add_parser("decompile", help="print the reconstructed VB source of native procedures")
+    dec.add_argument("file")
+    dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
+    dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
     gui = sub.add_parser("gui", help="open the graphical interface")
     gui.add_argument("file", nargs="?")
     args = ap.parse_args(argv)
@@ -52,23 +56,59 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.cmd == "export":
         from .export import export_project
+        from .vb6.procedures import collect_procedures
+        from .vb6.source import SourceBuilder, object_sources
 
+        procs = collect_procedures(project)
+        sources = object_sources(SourceBuilder(project, procs))
         if args.csharp:
             from .convert.project import export_csharp
-            from .vb6.procedures import collect_procedures
 
-            for path in export_csharp(project, collect_procedures(project), args.out):
+            for path in export_csharp(project, procs, args.out, sources):
                 print(path)
             return 0
-        for path in export_project(project, args.out):
+        for path in export_project(project, args.out, sources if project.is_native else None):
             print(path)
         return 0
     if args.cmd == "disasm":
         return _disasm(project, args.name, args.typelib)
+    if args.cmd == "decompile":
+        return _decompile(project, args.name, args.typelib)
     if args.json:
         print(json.dumps(project_to_dict(project), indent=2))
     else:
         print(format_text(project))
+    return 0
+
+
+def _decompile(project, name: str, typelib: str | None) -> int:
+    from .vb6.members import MemberTables
+    from .vb6.procedures import collect_procedures
+    from .vb6.source import SourceBuilder
+
+    if not project.is_native:
+        print("error: P-Code bodies are not decompiled yet (native code only)", file=sys.stderr)
+        return 1
+    tables = MemberTables.builtin()
+    if typelib:
+        tables.add_typelib(typelib)
+    procs = collect_procedures(project)
+    builder = SourceBuilder(project, procs, tables)
+    shown = 0
+    for obj in project.objects:
+        chosen = [p for p in builder.object_procedures(obj) if name.lower() in p.qualified_name.lower()]
+        if not chosen:
+            continue
+        print(f"' ===== {obj.name} =====")
+        if not name:
+            print(builder.object_code(obj))
+        else:
+            for pr in chosen:
+                print(builder.procedure(pr))
+        shown += len(chosen)
+    if not shown:
+        print(f"error: no procedure matches {name!r}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -102,7 +142,7 @@ def _disasm(project, name: str, typelib: str | None) -> int:
             if ln.label:
                 print(f"loc_{ln.address:08X}:")
             note = notes.get(ln.address)
-            print(f"  {ln.address:08X}  {ln.text(note.text if note else '')}")
+            print(f"  {ln.address:08X}  {ln.text(note.text if note and note.shown else '')}")
         shown += 1
     if not shown:
         print(f"error: no procedure matches {name!r}", file=sys.stderr)

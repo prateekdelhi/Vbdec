@@ -1,14 +1,23 @@
-"""Source view of a procedure.
+"""Source view of procedures and whole objects.
 
-Body decompilation (P-Code and native) is the next phase; until then the view
-shows the procedure declaration and where its code lives.
+Native procedures are decompiled to Visual Basic (``vbdec.native``). P-Code
+bodies are not decompiled yet: their view shows the declaration and where the
+code lives.
 """
 from __future__ import annotations
+
+import re
 
 from .procedures import Procedure
 
 
-def procedure_source(proc: Procedure) -> str:
+def procedure_source(proc: Procedure, builder: "SourceBuilder | None" = None) -> str:
+    if builder is not None:
+        return builder.procedure(proc)
+    return _placeholder(proc)
+
+
+def _placeholder(proc: Procedure) -> str:
     scope = "Private" if proc.is_event or proc.name.startswith("Proc_") else "Public"
     lines = [f"' {proc.qualified_name}  ({proc.kind} code at {proc.address:#010x})"]
     if proc.kind == "pcode":
@@ -20,3 +29,44 @@ def procedure_source(proc: Procedure) -> str:
         "End Sub",
     ]
     return "\n".join(lines) + "\n"
+
+
+class SourceBuilder:
+    """Reconstructed VB source for a project's procedures, cached per procedure."""
+
+    def __init__(self, project, procs: list[Procedure], tables=None, resolver=None):
+        self.project = project
+        self.procs = procs
+        self.native = None
+        if project.is_native:
+            from ..native.decompile import NativeDecompiler
+
+            self.native = NativeDecompiler(project, procs, tables, resolver)
+        self._cache: dict[int, str] = {}
+
+    def procedure(self, proc: Procedure) -> str:
+        if proc.address not in self._cache:
+            if proc.kind == "native" and self.native is not None:
+                text = self.native.decompile(proc)
+            else:
+                text = _placeholder(proc)
+            self._cache[proc.address] = text
+        return self._cache[proc.address]
+
+    def object_procedures(self, obj) -> list[Procedure]:
+        """The object's procedures in the order the compiler laid them out (source order)."""
+        return sorted((p for p in self.procs if p.obj is obj), key=lambda p: p.address)
+
+    def object_code(self, obj) -> str:
+        """Module-level declarations followed by every procedure of ``obj``."""
+        texts = [self.procedure(p) for p in self.object_procedures(obj)]
+        head = [f"Public {v.name}" + (f" As {v.type_name}" if v.type_name else "") for v in obj.public_vars]
+        fields = sorted(set(re.findall(r"\bm_[0-9A-F]+\b", "\n".join(texts))), key=lambda n: int(n[2:], 16))
+        head += [f"Private {name}" for name in fields]
+        parts = (["\n".join(head) + "\n"] if head else []) + texts
+        return "\n".join(parts)
+
+
+def object_sources(builder: SourceBuilder) -> dict[str, str]:
+    """VB code per object name."""
+    return {obj.name: builder.object_code(obj) for obj in builder.project.objects}
