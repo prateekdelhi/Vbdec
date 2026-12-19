@@ -1257,6 +1257,14 @@ class ModuleConverter:
             return
         if first == "on" and re.match(r"(?i)^on\s+error\s", stmt):
             return self._on_error(stmt, comment)
+        if first == "on":  # On x GoTo / GoSub
+            self._emit(f"// TODO: {stmt} (no C# equivalent)", comment)
+            self.todo += 1
+            return
+        if first == "error" and len(stmt.split()) > 1:
+            e = self.ex(parse_expression(stmt.split(None, 1)[1]))
+            self._simple(f"Information.Err().Raise({self.coerce(e, 'int').text});", comment)
+            return
         if first == "resume":
             self._emit(f"// TODO: {stmt} (no C# equivalent)", comment)
             self.todo += 1
@@ -2022,6 +2030,9 @@ BUILTINS = {
     "rgb": _fn("Information.RGB", ["int", "int", "int"], "int"),
     "qbcolor": _fn("Information.QBColor", ["int"], "int"),
     "iif": _iif,
+    "choose": _fn("Interaction.Choose({*})", ["double"], "object"),
+    "switch": _fn("Interaction.Switch({*})", [], "object"),
+    "erl": _nullary("Information.Erl()", "int"),
     "msgbox": _msgbox,
     "inputbox": _fn("Interaction.InputBox", ["string", "string", "string", "int", "int"], "string"),
     "shell": _fn("Interaction.Shell", ["string", None, None, None], "int"),

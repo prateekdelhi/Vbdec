@@ -84,8 +84,12 @@ def test_control_flow():
     assert "Err.Clear" in ls and "Err.Raise 11" in ls
     assert "Proc_18 = Erl" in ls
     assert "If Err.Number <> 0 Then" in ls
-    # Select Case on strings compiled to comparisons
+    # Select Case rebuilt from its comparisons
     assert 'If p3 = "x" Then' in ls
+    for want in ["Select Case p1", "Case 1, 2, 3", "Case 4 To 9", "Case Is > 100",
+                 "Case 10 To 20, 30, Is < 0", "Case Else", 'Case "a", "b"', 'Case "c" To "m"',
+                 'Case Is >= "x"', 'Case "one", 2 To 3', "Case 1 To 2.5", "Case 11, 12", "End Select"]:
+        assert want in ls, want
     assert "could not" not in src and "?" not in src.replace("'", "")
 
 
@@ -109,8 +113,7 @@ WINDESKTOP = os.path.expanduser("~/.nuget/packages/microsoft.windowsdesktop.app.
 
 @pytest.mark.skipif(not shutil.which("dotnet") or not os.path.isdir(WINDESKTOP),
                     reason="needs the .NET SDK and the WinForms reference assemblies")
-# flow is left out until Select Case is rebuilt: its GoTo labels jump into nested scopes in C#.
-@pytest.mark.parametrize("name", [n for n in NAMES if n != "flow"])
+@pytest.mark.parametrize("name", NAMES)
 def test_decompiled_pcode_compiles_as_csharp(name, tmp_path):
     p, procs = load(name)
     conv = ProjectConverter(p, decompiled_sources(p, procs))

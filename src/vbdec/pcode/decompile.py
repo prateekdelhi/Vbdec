@@ -133,6 +133,33 @@ class PCodeDecompiler:
         self.arrays = self._control_arrays()
         self._params: dict[int, list[tuple[int, str]]] = {}
         self._insns: dict[int, list[PInsn]] = {}
+        self._used: set[tuple[int, str]] | None = None  # (id(object), name) of procs whose result is used
+
+    def _used_as_function(self, proc: Procedure) -> bool:
+        """A procedure whose result a caller uses (``x = Proc_3()``) is a Function, even when its
+        own code never sets the result or also reads it."""
+        if self._used is None:
+            self._used = set()  # while probing, the procedures' own code decides
+            found = set()
+            names = {}
+            for p in self.procs:
+                names.setdefault(id(p.obj), set()).add(p.name)
+            for p in self.procs:
+                if p.kind != "pcode":
+                    continue
+                try:
+                    text = self.decompile(p)
+                except Exception:
+                    continue
+                for line in text.splitlines()[1:]:
+                    t = line.strip()
+                    for m in re.finditer(r"(?<![\w.])(\w+)\(", t):
+                        name = m.group(1)
+                        if name in names.get(id(p.obj), ()) and m.start() > 0 \
+                                and not t[:m.start()].endswith("Call "):
+                            found.add((id(p.obj), name))
+            self._used = found
+        return (id(proc.obj), proc.name) in self._used
 
     def _control_arrays(self) -> set[str]:
         out = set()
@@ -222,7 +249,8 @@ class PCodeDecompiler:
             insns = self.insns(proc)
         except PCodeError:
             return "Sub"
-        fn = self.is_function(proc, insns)
+        fn = self.is_function(proc, insns) or (not proc.is_main and not proc.is_event
+                                                and self._used_as_function(proc))
         twins = [p for p in self.procs if p.obj is proc.obj and p.name == proc.name and p is not proc]
         if twins:
             return "Property Get" if fn else "Property Let"
@@ -435,7 +463,7 @@ class _ProcLifter:
                     targets.add(t)
             if cat == "on_error" and ins.targets and 0 < ins.targets[0] < 0xFFFE:
                 self.handlers[ins.targets[0]] = len(self.handlers) + 1
-            if cat in ("gosub", "resume"):
+            if cat in ("gosub", "resume") or ins.mnemonic == "OnGosub":
                 self.labels.update(t for t in ins.targets if 0 < t < 0xFFFE)
         starts |= targets
         offs = {i.offset for i in self.insns}
@@ -478,7 +506,9 @@ class _ProcLifter:
                 b.succs = [-(for_ins.offset + 1)] if for_ins is not None else [body, nxt]
                 if for_ins is None and nxt is not None:
                     b.cond = Name("True")
-            elif m == "OnGoto" or m == "OnGosub":
+            elif m == "OnGosub":
+                b.succs = [nxt] if nxt is not None else []
+            elif m == "OnGoto":
                 b.succs = list(last.targets) + ([nxt] if nxt is not None else [])
             elif cat == "gosub" or cat == "resume" or cat == "return_gosub":
                 b.succs = [nxt] if nxt is not None and cat != "return_gosub" else []
@@ -1068,6 +1098,10 @@ class _ProcLifter:
         v = self.pop(st)
         self.emit(b, f"On {v.render()} GoSub {', '.join(f'L{t:X}' for t in ins.targets)}")
 
+    def op_ParmAry1St(self, b, st, ins):
+        v = _strip_ad(self.pop(st))
+        self.emit(b, f"{self.var(ins.args[0]).render()}({ins.args[1]}) = {v.render()}")
+
     def op_Erase(self, b, st, ins):
         self.emit(b, f"Erase {_strip_ad(self.pop(st)).render()}")
 
@@ -1634,6 +1668,7 @@ class _ProcLifter:
 
         for k in list(succs):
             succs[k] = [follow(x) for x in succs[k]]
+        _select_cases(succs, conds, stmts, entry, keep)
         st = _ForStructurer(succs, conds, stmts, entry, self.exit_word, self.fors)
         out = st.render()
         handlers = sorted(self.handlers.items(), key=lambda kv: kv[1])
@@ -1724,6 +1759,8 @@ class _ForStructurer(Structurer):
         sw = self.conds.get(n)
         if isinstance(sw, tuple) and sw[0] == "switch":
             return self._emit_switch(n, sw, loop, out, depth)
+        if isinstance(sw, tuple) and sw[0] == "select":
+            return self._emit_select(n, sw, loop, out, depth)
         if len(ss) == 2:
             taken, fall = ss
             cond = self.conds.get(n)
@@ -1754,6 +1791,145 @@ class _ForStructurer(Structurer):
             out.append(f"{pad}End If")
             return join
         return ss[0] if ss else EXIT
+
+
+    def _emit_select(self, n, sw, loop, out, depth):
+        pad = "    " * depth
+        _, subject, cases, default = sw
+        join = self.ipdom.get(n, EXIT)
+        if loop is not None and join not in self.loops.get(loop[0], set()) and join != loop[1]:
+            join = loop[1] if loop[1] in [t for _, t in cases] + [default] else join
+        out.append(f"{pad}Select Case {subject}")
+        for labels, target in cases:
+            out.append(f"{pad}    Case {', '.join(labels)}")
+            if target != join:
+                self._emit(target, join, loop, out, depth + 2)
+        if default is not None and default != join:
+            out.append(f"{pad}    Case Else")
+            self._emit(default, join, loop, out, depth + 2)
+        out.append(f"{pad}End Select")
+        return join
+
+
+_CASE_OPS = {"=", "<>", "<", ">", "<=", ">="}
+
+
+def _case_label(cond: Expr) -> tuple[str, str] | None:
+    """``(subject, label)`` of a test that a ``Case`` item compiles to: ``s = v`` -> ``v``,
+    ``s >= a And s <= b`` -> ``a To b``, ``s > v`` -> ``Is > v``."""
+    c = strip(cond)
+    if not isinstance(c, Bin):
+        return None
+    if c.op in _CASE_OPS:
+        a = c.a.render()
+        if not isinstance(strip(c.b), Const):
+            return None
+        v = c.b.render()
+        return a, (v if c.op == "=" else f"Is {c.op} {v}")
+    if c.op == "And":
+        lo, hi = strip(c.a), strip(c.b)
+        if isinstance(lo, Bin) and isinstance(hi, Bin) and lo.op == ">=" and hi.op == "<=" \
+                and isinstance(strip(lo.b), Const) and isinstance(strip(hi.b), Const) \
+                and lo.a.render() == hi.a.render():
+            return lo.a.render(), f"{lo.b.render()} To {hi.b.render()}"
+    return None
+
+
+def _select_cases(succs, conds, stmts, entry, keep) -> None:
+    """Chains of tests of one value (``If s = 1 ... ElseIf s >= 4 And s <= 9 ...``), the
+    code ``Select Case s`` compiles to, become one ``("select", ...)`` node: its successors
+    are the case bodies in order (and ``Case Else``), the inner test nodes are dropped."""
+    preds: dict[int, list[int]] = {}
+    for k, ss in succs.items():
+        for x in ss:
+            preds.setdefault(x, []).append(k)
+
+    def subject_of(n):
+        c = conds.get(n)
+        if c is None or isinstance(c, tuple) or len(succs.get(n, [])) != 2:
+            return None
+        taken, fall = succs[n]
+        for cond, body in ((c, taken), (negate(c), fall)):
+            lab = _case_label(cond)
+            if lab:
+                return lab[0]
+        return None
+
+    def match(n, subject, body):
+        c = conds[n]
+        cond = c if body == succs[n][0] else negate(c)
+        lab = _case_label(cond)
+        return lab[1] if lab and lab[0] == subject else None
+
+    def inner_test(n, subject, prev):
+        return (n in conds and not stmts.get(n) and n not in keep and preds.get(n) == [prev]
+                and subject_of(n) == subject)
+
+    done: set[int] = set()
+    for head in sorted(succs):
+        if head in done or head not in conds:
+            continue
+        subject = subject_of(head)
+        if subject is None:
+            continue
+        items: list[tuple[str, int]] = []
+        chain = [head]
+        cur, default = head, None
+        while True:
+            taken, fall = succs[cur]
+            nxt = [x for x in (taken, fall) if x != cur and inner_test(x, subject, cur)]
+            if len(nxt) == 1:
+                body = fall if nxt[0] == taken else taken
+            else:
+                # the last test: the case body follows it, the jump goes past it
+                nxt, body = [], fall
+            label = match(cur, subject, body)
+            if label is None:
+                if len(chain) == 1:
+                    break
+                default = cur
+                chain.pop()
+                break
+            items.append((label, body))
+            if not nxt:
+                default = taken
+                break
+            cur = nxt[0]
+            if cur in chain:
+                break
+            chain.append(cur)
+        if len(items) < 2:
+            continue
+        # consecutive tests that share a body are one Case with several items
+        cases: list[tuple[list[str], int]] = []
+        for label, body in items:
+            if cases and cases[-1][1] == body:
+                cases[-1][0].append(label)
+            else:
+                cases.append(([label], body))
+        targets = [t for _, t in cases]
+        if len(set(targets)) != len(targets) or default in chain:
+            continue
+        subj, copied = subject, False
+        # ``var_A8 = p2`` just before: the copy VB makes of the Select Case value
+        body_lines = stmts.get(head, [])
+        m = re.match(rf"^({re.escape(subject)}) = (.+)$", body_lines[-1]) if body_lines else None
+        if m and re.fullmatch(r"var_[0-9A-F]+", subject):
+            others = [ln for k, ls in stmts.items() for ln in (ls if k != head else ls[:-1])]
+            others += [c.render() for k, c in conds.items() if k not in chain and not isinstance(c, tuple)]
+            copied = not any(re.search(rf"\b{subject}\b", ln) for ln in others)
+        if not copied and len(items) < 3 and not any(len(lbls) > 1 for lbls, _ in cases):
+            continue
+        if copied:
+            subj = m.group(2)
+            stmts[head] = body_lines[:-1]
+        for n in chain[1:]:
+            succs.pop(n, None)
+            conds.pop(n, None)
+            stmts.pop(n, None)
+        done.update(chain)
+        succs[head] = targets + ([default] if default is not None else [])
+        conds[head] = ("select", subj, cases, default)
 
 
 def _byval_copies(lines: list[str], params: set[str]) -> list[str]:
@@ -1800,7 +1976,20 @@ def _param_arrays(lines: list[str]) -> list[str]:
         if use >= len(out) or len(re.findall(rf"\b{name}\b", out[use] or "")) != 1:
             i += 1
             continue
-        rest = "\n".join(ln for ln in out[:i] + out[use + 1:] if ln and not ln.lstrip().startswith("Dim "))
+        later = [ln for ln in out[use + 1:]]
+        # a later ParamArray may reuse the same temporary: its own lines don't count
+        kept, skip = [], False
+        for k, ln in enumerate(later):
+            if ln and re.match(rf"^\s*ReDim {name}\(\d+\)$", ln):
+                skip = True
+            if not skip:
+                kept.append(ln)
+            elif ln and ln.strip() == f"Erase {name}":
+                skip = "use"
+                continue
+            if skip == "use":
+                skip = False
+        rest = "\n".join(ln for ln in out[:i] + kept if ln and not ln.lstrip().startswith("Dim "))
         if re.search(rf"\b{name}\b", rest):
             i += 1
             continue
