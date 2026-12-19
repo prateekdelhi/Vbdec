@@ -25,6 +25,15 @@ CLI and desktop viewer.
 runtime/API names and string literals, P-Code byte view. Decompiling procedure
 bodies back to VB statements is the next phase.
 
+**C# conversion:** the **C#** tab shows the Visual Basic code and its C#
+translation side by side, scrolled together. Forms become WinForms classes
+(`Form.Designer.cs` with every control, menu, position and event wired up),
+VB statements become C# (`Mid` -> `Strings.Mid`, `Caption` -> `Text`,
+`On Error GoTo` -> `try`/`catch`, `Variant` -> `dynamic`). It works on the
+decompiler's output and on real `.frm`/`.bas`/`.cls` files
+(**File > Convert VB source file to C#**). The three sample programs, converted
+with their original code, compile with the .NET 8 C# compiler.
+
 Roadmap:
 
 | Phase | Scope |
@@ -48,6 +57,8 @@ pip install -e '.[gui,dev]'
 vbdec info Program.exe          # text summary
 vbdec info --json Program.exe   # machine-readable
 vbdec export Program.exe -o out # write .vbp/.frm/.frx/.bas/.cls
+vbdec export --csharp Program.exe -o out  # C# WinForms project (.csproj)
+vbdec convert Form1.frm         # translate VB6 source to C#
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
 
@@ -94,12 +105,15 @@ src/vbdec/
   vb6/formprops.py   control type codes and property opcode table
   vb6/frm.py         .frm/.frx writer
   export.py          project export
+  convert/           VB6 -> C#: parser, statement/expression translator,
+                     WinForms designer writer, project (.csproj) export
   debugger/          live debugger: Win32 engine, VB value reader,
                      frame/locals analysis, watch expressions, session
   gui/debugpanel.py  debugger menu, toolbar and panels
   report.py          text + JSON output
   cli.py             command-line entry point
   gui/app.py         PySide6 main window
+  gui/csharp_view.py side-by-side VB | C# tab
 tests/
   vbbuilder.py       builds synthetic VB6-style PE files for tests
 ```

@@ -19,9 +19,22 @@ def main(argv: list[str] | None = None) -> int:
     exp = sub.add_parser("export", help="write .vbp/.frm/.frx/.bas/.cls files")
     exp.add_argument("file")
     exp.add_argument("-o", "--out", required=True, help="output folder")
+    exp.add_argument("--csharp", action="store_true", help="write a C# WinForms project instead")
+    conv = sub.add_parser("convert", help="translate a VB6 source file (.frm/.bas/.cls) to C#")
+    conv.add_argument("file")
     gui = sub.add_parser("gui", help="open the graphical interface")
     gui.add_argument("file", nargs="?")
     args = ap.parse_args(argv)
+
+    if args.cmd == "convert":
+        from .convert.project import convert_source_file
+
+        try:
+            print(convert_source_file(args.file), end="")
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.cmd == "gui":
         from .gui.app import run
@@ -36,6 +49,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "export":
         from .export import export_project
 
+        if args.csharp:
+            from .convert.project import export_csharp
+            from .vb6.procedures import collect_procedures
+
+            for path in export_csharp(project, collect_procedures(project), args.out):
+                print(path)
+            return 0
         for path in export_project(project, args.out):
             print(path)
         return 0

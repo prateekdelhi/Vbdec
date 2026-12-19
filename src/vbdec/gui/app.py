@@ -2,7 +2,7 @@
 
 Left: the project tree (forms, modules, classes, their procedures and the form
 designs). Right: tabs for the selected item - Source, Assembly, Form layout,
-Form source and raw Details.
+Form source, C# (VB and its C# translation side by side) and raw Details.
 """
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..convert.project import ProjectConverter, convert_source_text, decompiled_sources, export_csharp
 from ..disasm import Disassembler, hexdump
 from ..export import export_project
 from ..pe import PEError
@@ -54,6 +55,7 @@ from ..vb6.frm import write_frm
 from ..vb6.procedures import Procedure, collect_procedures
 from ..vb6.project import NotVBError, VBObject, VBProject, open_file
 from ..vb6.source import procedure_source
+from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -137,6 +139,16 @@ class VBHighlighter(_Highlighter):
         ]
 
 
+class CSharpHighlighter(_Highlighter):
+    def make_rules(self, t):
+        return [
+            (re.compile(r"\b(" + "|".join(CS_KEYWORDS) + r")\b"), _fmt_char(t["keyword"])),
+            (re.compile(r"\b\d+(\.\d+)?[fdm]?\b|\b0x[0-9A-Fa-f]+\b"), _fmt_char(t["number"])),
+            (re.compile(r'"(?:[^"\\]|\\.)*"'), _fmt_char(t["string"])),
+            (re.compile(r"//.*$"), _fmt_char(t["comment"], italic=True)),
+        ]
+
+
 class AsmHighlighter(_Highlighter):
     def make_rules(self, t):
         return [
@@ -209,12 +221,16 @@ class MainWindow(QMainWindow):
 
         self.vb_hl = [VBHighlighter(v.document(), THEMES["Light"]) for v in (self.source, self.frm_view)]
         self.asm_hl = AsmHighlighter(self.asm.document(), THEMES["Light"])
+        self.cs_pane = CSharpPane(mono, (lambda d: VBHighlighter(d, THEMES["Light"]),
+                                         lambda d: CSharpHighlighter(d, THEMES["Light"])))
+        self.cs_conv: ProjectConverter | None = None
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.source, "Source")
         self.tabs.addTab(self.asm, "Assembly")
         self.tabs.addTab(self.layout_view, "Form layout")
         self.tabs.addTab(self.frm_view, "Form source")
+        self.tabs.addTab(self.cs_pane, "C#")
         self.tabs.addTab(self.fields, "Details")
         self.tabs.addTab(self.summary, "Summary")
         right = QWidget()
@@ -239,6 +255,12 @@ class MainWindow(QMainWindow):
         fm = self.menuBar().addMenu("&File")
         fm.addAction(open_act)
         fm.addAction(export_act)
+        cs_export = QAction("Export as &C# project…", self)
+        cs_export.triggered.connect(self._export_cs_dialog)
+        fm.addAction(cs_export)
+        cs_file = QAction("Convert VB source file to C#…", self)
+        cs_file.triggered.connect(self._convert_file_dialog)
+        fm.addAction(cs_file)
         fm.addSeparator()
         fm.addAction(quit_act)
         vm = self.menuBar().addMenu("&View")
@@ -273,6 +295,7 @@ class MainWindow(QMainWindow):
         for hl in self.vb_hl:
             hl.set_theme(t)
         self.asm_hl.set_theme(t)
+        self.cs_pane.set_theme(t)
 
     # ---- loading -----------------------------------------------------------------
     def _open_dialog(self) -> None:
@@ -295,6 +318,65 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage(f"Exported {len(files)} files to {folder}")
 
+    def _export_cs_dialog(self) -> None:
+        if not self.project:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Export C# project to folder")
+        if not folder:
+            return
+        try:
+            files = export_csharp(self.project, self.procs, folder)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        self.statusBar().showMessage(f"Wrote a C# WinForms project ({len(files)} files) to {folder}")
+
+    def _convert_file_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Convert VB source to C#", "", "VB source (*.frm *.bas *.cls *.ctl);;All files (*)")
+        if path:
+            self.convert_file(path)
+
+    def convert_file(self, path: str) -> None:
+        """Translate a VB6 source file (not a binary) and show it side by side."""
+        try:
+            with open(path, encoding="latin-1") as fh:
+                text = fh.read()
+        except OSError as exc:
+            QMessageBox.critical(self, "Cannot open file", str(exc))
+            return
+        cs, name = convert_source_text(text, path)
+        self.title.setText(f"CONVERTED SOURCE   {name}")
+        self.cs_pane.show_code(text.replace("\r\n", "\n"), cs, f"Visual Basic  ({path.rsplit('/', 1)[-1]})", "C#")
+        self.tabs.setCurrentWidget(self.cs_pane)
+
+    def _show_cs_for_proc(self, pr: Procedure) -> None:
+        if self.cs_conv is None:
+            return
+        vb = procedure_source(pr)
+        try:
+            cs = self.cs_conv.module(pr.obj.name).procedure_source(pr.name)
+        except Exception as exc:  # the translation must never break browsing
+            cs = f"// could not translate: {exc}\n"
+        self.cs_pane.show_code(vb, cs, f"Visual Basic  ({pr.qualified_name})", "C#",
+                               "Procedure bodies are translated once body decompilation lands.")
+
+    def _show_cs_for_object(self, obj: VBObject) -> None:
+        if self.cs_conv is None:
+            return
+        vb_parts = []
+        if obj.form is not None:
+            vb_parts.append(write_frm(obj.name, obj.form)[0].replace("\r\n", "\n"))
+        vb_parts += [procedure_source(pr) for pr in self.procs if pr.obj is obj]
+        try:
+            cs = self.cs_conv.code(obj.name)
+            designer = self.cs_conv.designer(obj.name)
+            if designer:
+                cs = f"// ===== {obj.name}.Designer.cs =====\n{designer}\n// ===== {obj.name}.cs =====\n{cs}"
+        except Exception as exc:
+            cs = f"// could not translate: {exc}\n"
+        self.cs_pane.show_code("\n".join(vb_parts), cs, f"Visual Basic  ({obj.name})", "C#  (WinForms)")
+
     def load(self, path: str) -> None:
         try:
             self.project = open_file(path)
@@ -304,6 +386,10 @@ class MainWindow(QMainWindow):
         p = self.project
         self.procs = collect_procedures(p)
         self.disasm = Disassembler(p.image) if p.is_native else None
+        try:
+            self.cs_conv = ProjectConverter(p, decompiled_sources(p, self.procs))
+        except Exception:  # never block loading on the translator
+            self.cs_conv = None
         self.setWindowTitle(f"vbdec - {p.name or path}")
         self.statusBar().showMessage(
             f"{p.vb_version} · {p.code_type} · {len(p.objects)} objects · {len(self.procs)} procedures"
@@ -377,6 +463,7 @@ class MainWindow(QMainWindow):
         self._current_proc = pr
         self.title.setText(f"RECONSTRUCTED SOURCE   {pr.qualified_name}")
         self.source.setPlainText(procedure_source(pr))
+        self._show_cs_for_proc(pr)
         self.refresh_assembly()
 
     def _proc_lines(self, pr: Procedure):
@@ -503,7 +590,9 @@ class MainWindow(QMainWindow):
             if obj.optional:
                 rows += [(f"Optional.{k}", v) for k, v in obj.optional.as_dict().items()]
             self._show_form(obj)
-            self.tabs.setCurrentWidget(self.layout_view if obj.form else self.fields)
+            self._show_cs_for_object(obj)
+            if self.tabs.currentWidget() is not self.cs_pane:
+                self.tabs.setCurrentWidget(self.layout_view if obj.form else self.fields)
         elif kind == "formctl":
             owner, ctl = obj
             self.title.setText(f"CONTROL   {owner.name}.{ctl.name}")
@@ -520,7 +609,7 @@ class MainWindow(QMainWindow):
             pr: Procedure = obj
             rows += [(k, v) for k, v in vars(pr).items() if k != "obj"]
             self._show_proc(pr)
-            if self.tabs.currentWidget() not in (self.source, self.asm, self.fields):
+            if self.tabs.currentWidget() not in (self.source, self.asm, self.fields, self.cs_pane):
                 self.tabs.setCurrentWidget(self.source)
         self.fields.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
