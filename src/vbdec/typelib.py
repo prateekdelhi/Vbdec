@@ -34,6 +34,9 @@ class Member:
     vtable_offset: int
     invoke: str  # method / get / let / set
     params: list[str] = field(default_factory=list)
+    param_types: list[int | None] = field(default_factory=list)  # VARTYPE of simple ByVal params
+    param_refs: list[int | None] = field(default_factory=list)  # VARTYPE a ByRef param points at
+    ret_type: int | None = None  # VARTYPE of the [retval] parameter (a Function's result)
 
 
 @dataclass
@@ -130,7 +133,16 @@ def _parse(data: bytes) -> TypeLib:
     offsets_at = header_size
     seg_at = offsets_at + 4 * n_types
     segs = [(r.i32(seg_at + 16 * i), r.i32(seg_at + 16 * i + 4)) for i in range(15)]
-    p_typeinfo, _, _, p_reftab, _, p_guidtab, _, p_names, p_strings = (s[0] for s in segs[:9])
+    p_typeinfo, _, _, p_reftab, _, p_guidtab, _, p_names, p_strings, p_typdesc = (s[0] for s in segs[:10])
+
+    def pointee(dt: int) -> int | None:
+        """VARTYPE a VT_PTR type description points at (None when it is not a simple type)."""
+        if dt < 0 or p_typdesc < 0:
+            return None
+        a, b = r.i32(p_typdesc + dt), r.i32(p_typdesc + dt + 4)
+        if a & 0xFFFF != 26 or b >= 0:  # VT_PTR to a simple type only
+            return None
+        return b & 0x7FFF
 
     def name_at(off: int) -> str:
         if off < 0:
@@ -161,7 +173,7 @@ def _parse(data: bytes) -> TypeLib:
         datatype1 = r.i32(at + 0x54)
         ti = TypeInfo(t_name, TKIND.get(typekind & 0xF, "?"), t_guid, flags, vft)
         if n_funcs and memoffset > 0:
-            ti.members = _functions(r, memoffset, n_funcs, n_vars, name_at)
+            ti.members = _functions(r, memoffset, n_funcs, n_vars, name_at, pointee)
         if c_impl and datatype1 >= 0:
             base_hrefs.append((ti, datatype1))
         types.append(ti)
@@ -176,7 +188,7 @@ def _parse(data: bytes) -> TypeLib:
     return TypeLib(name_at(name_off), guid_at(posguid), types)
 
 
-def _functions(r: _Reader, memoffset: int, n_funcs: int, n_vars: int, name_at) -> list[Member]:
+def _functions(r: _Reader, memoffset: int, n_funcs: int, n_vars: int, name_at, pointee=None) -> list[Member]:
     total = r.i32(memoffset)
     rec = memoffset + 4
     records = []
@@ -201,11 +213,21 @@ def _functions(r: _Reader, memoffset: int, n_funcs: int, n_vars: int, name_at) -
         invoke = INVOKE.get((fkccic >> 3) & 0xF, "method")
         memid = r.u32(ids_at + 4 * k)
         name = name_at(r.i32(names_at + 4 * k))
-        params = []
+        params, types, refs, ret = [], [], [], None
         p_at = at + size - 12 * n_args
         for j in range(max(n_args, 0)):
-            params.append(name_at(r.i32(p_at + 12 * j + 4)))
-        out.append(Member(name, memid, vtoff, invoke, params))
+            dt = r.i32(p_at + 12 * j)
+            pname = name_at(r.i32(p_at + 12 * j + 4))
+            pflags = r.i32(p_at + 12 * j + 8)
+            ref = pointee(dt) if pointee else None
+            if pflags & 0x8:  # PARAMFLAG_FRETVAL: the result, not a parameter in VB
+                ret = ref
+                continue
+            params.append(pname)
+            # a negative DataType is a simple type, its VARTYPE in the low word
+            types.append(dt & 0x7FFF if dt < 0 else None)
+            refs.append(ref)
+        out.append(Member(name, memid, vtoff, invoke, params, types, refs, ret))
     return out
 
 

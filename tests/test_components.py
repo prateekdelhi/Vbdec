@@ -45,7 +45,7 @@ def test_designer_kinds(ocx):
 
 def test_event_names_from_typelib(ocx):
     assert event_names(ocx, "Knob") == ["Turned", "Reset"]
-    assert "Public Event Turned(ByVal Position, ByVal Delta)" in event_declarations(ocx, "Knob")
+    assert "Public Event Turned(ByVal Position As Long, ByVal Delta As Double)" in event_declarations(ocx, "Knob")
 
 
 def test_usercontrol_code(ocx_code):
@@ -53,13 +53,14 @@ def test_usercontrol_code(ocx_code):
     for want in ["Private Sub UserControl_Click()", "Private Sub UserControl_Resize()",
                  "Readout.Width = UserControl.ScaleWidth", "UserControl.Refresh",
                  "RaiseEvent Reset", 'PropertyChanged "Position"',
-                 "RaiseEvent Turned(p1, p1 - var_88)"]:
+                 "Public Property Let Position(ByVal p As Long)", "RaiseEvent Turned(p, p - var_88)"]:
         assert want in knob, want
 
 
 def test_hosted_usercontrol_events(ocx_code):
     panel = lines(ocx_code["Panel"])
-    for want in ["Private Sub Knob1_Turned(Position, Delta)", "Private Sub Knob1_Reset()",
+    for want in ["Private Sub Knob1_Turned(ByVal Position As Long, ByVal Delta As Double)",
+                 "Private Sub Knob2_Turned(Index As Integer, ByVal Position As Long, ByVal Delta As Double)", "Private Sub Knob1_Reset()",
                  "Private Sub Knob1_GotFocus()", "Knob2(Index).Zero",
                  "Turns = m_3C + Knob2.Count",
                  'RaiseEvent Summary("turned " & Position & " by " & Delta)']:
@@ -109,3 +110,32 @@ def test_tag_and_user_scale(tmp_path):
     for want in ["ScaleLeft       =   -10", "ScaleTop        =   20",
                  "ScaleWidth      =   30", "ScaleHeight     =   40"]:
         assert want in frm, want
+
+
+def test_standard_exe_records():
+    """No type library in a Standard EXE: names and types come from the object's records."""
+    p = project("events")
+    src = object_sources(SourceBuilder(p, collect_procedures(p)))
+    source = lines(src["Source"])
+    assert "Public Event Ticked(ByVal n As Long, ByVal ratio As Double, Cancel As Boolean)" in source
+    assert "Public Event Named(ByVal s As String, ByVal v As Variant, ByVal o As Object)" in source
+    assert "Public Function Run(ByVal steps As Long) As Long" in source
+    assert "RaiseEvent Ticked(var_8C, var_8C / steps, var_8E)" in source
+    listener = lines(src["Listener"])
+    for want in ["Private WithEvents m_Source As Source", "Set m_Source = New Source",
+                 "Listen = m_Source.Run(steps)", "Set m_Source = Nothing",
+                 "Private Sub m_Source_Ticked(ByVal n As Long, ByVal ratio As Double, Cancel As Boolean)",
+                 "Public Property Get Log() As String"]:
+        assert want in listener, want
+    ring = lines(src["Ring"])
+    for want in ["Implements Measure", "Public Property Let Radius(ByVal r As Single)",
+                 "Private Property Get Measure_Valid() As Boolean",
+                 "Private Sub Measure_Resize(ByVal factor As Single)"]:
+        assert want in ring, want
+    forms = project("forms")
+    fsrc = object_sources(SourceBuilder(forms, collect_procedures(forms)))
+    board = lines(fsrc["Board"])
+    for want in ["Public Sub Reset(ByVal start As Long)", "Gauge1.Value = start",
+                 "Private Sub Gauge1_Changed(ByVal NewValue As Long)"]:
+        assert want in board, want
+    assert "RaiseEvent Changed(v)" in lines(fsrc["Gauge"])

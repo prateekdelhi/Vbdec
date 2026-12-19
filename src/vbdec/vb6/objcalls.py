@@ -222,15 +222,55 @@ class ObjectCallResolver:
         if not self.project.is_native:
             # P-Code: the public procedures come first in the vtable, then the others
             # (private ones, interface implementations, events), each group in method order.
-            public = [pr for pr in mine if not pr.name.startswith("Proc_") and not pr.is_event]
+            from .components import descriptor_tables
+
+            own = {o.name for o in self.project.objects}
+            public = [pr for pr in mine if not pr.name.startswith("Proc_") and not pr.is_event
+                      and pr.name.split("_", 1)[0] not in own]  # not an Implements procedure
             rest = [pr for pr in mine if pr not in public]
-            for slot, pr in enumerate(sorted(public, key=lambda p: p.method_index) +
-                                      sorted(rest, key=lambda p: p.method_index)):
+            public.sort(key=lambda p: p.method_index)
+            records = {r.index: r for r in descriptor_tables(self.project, obj)[0]}
+            first = next((records[p.method_index].vtable for p in public if p.method_index in records), None)
+            if first is not None and kind not in DESIGNER_VTABLE_SIZE and kind != "Form":
+                lay.method_base = first - 4 * next(i for i, p in enumerate(public) if p.method_index in records)
+            for slot, pr in enumerate(public + sorted(rest, key=lambda p: p.method_index)):
                 lay.methods[lay.method_base + 4 * slot] = pr
+            # the records give the exact slot of each procedure they describe
+            for pr in mine:
+                rec = records.get(pr.method_index)
+                if rec is not None and rec.vtable:
+                    for k in [k for k, v in lay.methods.items() if v is pr]:
+                        del lay.methods[k]
+                    lay.methods[rec.vtable] = pr
+            self._withevents_slots(obj, lay, mine)
             return lay
         for pr in mine:
             lay.methods[lay.method_base + 4 * pr.method_index] = pr
         return lay
+
+    def _withevents_slots(self, obj: VBObject, lay: ObjectLayout, mine: list[Procedure]) -> None:
+        """A ``WithEvents`` variable is read and set through three slots (get / let / set)
+        after the procedures; its name is the prefix of its handlers (``m_Source_Ticked``)."""
+        from .components import withevents_source
+
+        controls = {"Class", "Form", "UserControl", "MDIForm", "PropertyPage", "UserDocument"}
+        if obj.form is not None:
+            controls |= {c.name for c in obj.form.root.walk()}
+        order: list[str] = []
+        for pr in sorted(mine, key=lambda p: p.method_index):
+            if "_" not in pr.name or pr.name.startswith("Proc_"):
+                continue
+            var = pr.name.rsplit("_", 1)[0]
+            if var in controls or var in order:
+                continue
+            if withevents_source(self.project, obj, pr.name):
+                order.append(var)
+        if not order or not lay.methods:
+            return
+        end = max(lay.methods) + 4
+        for k, var in enumerate(order):
+            for j, invoke in enumerate(("get", "let", "set")):
+                lay.variables.setdefault(end + 12 * k + 4 * j, (var, invoke))
 
     def _method_base(self, obj: VBObject, kind: str, skip: int) -> int:
         """vtable offset of method link #0.

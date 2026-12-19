@@ -104,8 +104,14 @@ def test_class_calls():
     assert "Call var_88.Init(4)" in main or "Call var_11C.Init(4)" in main
     assert "var_8C = var_8C + var_118.Area()" in main  # through the Shape interface
     counter = src["Counter"]
-    assert "Public Property Get Value()" in counter and "Public Property Let Value(p1)" in counter
-    assert "AddLong = p1 + p2 + Proc_12(1)" in counter  # a private method of the class
+    assert "Public Property Get Value() As Long" in counter
+    assert "Public Property Let Value(ByVal v As Long)" in counter  # names and types from the records
+    assert "Public Function AddLong(ByVal a As Long, ByVal b As Long) As Long" in counter
+    assert "Public Function Describe(ByVal v As Variant, text As String) As Variant" in counter
+    assert "Public Function Pick(Optional ByVal which As Integer) As Integer" in counter
+    square = src["Square"]
+    assert "Implements Shape" in square and "Private Function Shape_Area() As Long" in square
+    assert "AddLong = a + b + Proc_12(1)" in counter  # a private method of the class
 
 
 WINDESKTOP = os.path.expanduser("~/.nuget/packages/microsoft.windowsdesktop.app.ref")

@@ -76,15 +76,43 @@ class SourceBuilder:
         texts = [self.procedure(p) for p in self.object_procedures(obj)]
         from .components import event_declarations
 
-        head = [f"Public {v.name}" + (f" As {v.type_name}" if v.type_name else "") for v in obj.public_vars]
+        from .components import implemented_interface
+
+        impls = []
+        for p in self.object_procedures(obj):
+            found = implemented_interface(self.project, p)
+            if found and found[0].name not in impls:
+                impls.append(found[0].name)
+        head = [f"Implements {name}" for name in impls]
+        head += [f"Public {v.name}" + (f" As {v.type_name}" if v.type_name else "") for v in obj.public_vars]
         head += event_declarations(self.project, obj.name)
         fields = sorted(set(re.findall(r"\bm_[0-9A-F]+\b", "\n".join(self.raw_procedure(p) for p in self.object_procedures(obj)))),
                         key=lambda n: int(n[2:], 16))
         head += [f"Private {name}" for name in fields]
+        head += self._withevents(obj)
         if self.workspace is not None:
             head = [self.workspace.apply(h, self.procs, obj_name=obj.name) for h in head]
         parts = (["\n".join(head) + "\n"] if head else []) + texts
         return "\n".join(parts)
+
+
+    def _withevents(self, obj) -> list[str]:
+        """``Private WithEvents m_Source As Source`` for the WithEvents variables found."""
+        dec = self.pcode or self.native
+        calls = getattr(dec, "calls", None)
+        lay = calls.layouts.get(id(obj)) if calls is not None else None
+        if lay is None:
+            return []
+        from .components import withevents_source
+
+        out = []
+        for name, invoke in [lay.variables[k] for k in sorted(lay.variables)]:
+            if invoke != "set":
+                continue
+            src = next((withevents_source(self.project, obj, p.name) for p in self.procs
+                        if p.obj is obj and p.name.startswith(name + "_")), None)
+            out.append(f"Private WithEvents {name}" + (f" As {src[0].name}" if src else ""))
+        return out
 
 
 def object_sources(builder: SourceBuilder) -> dict[str, str]:

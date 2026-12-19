@@ -200,26 +200,95 @@ class PCodeDecompiler:
             nxt = min((u for u in used if u > off), default=end)
             off = nxt if off in used else off + 4
         names: list[str] = []
-        if proc.is_event:
+        from ..vb6.components import implemented_interface
+
+        impl = implemented_interface(self.project, proc)
+        if impl and len(impl[1].params) == len(offs) and not any(
+                p.name == f"p{k + 1}" for k, p in enumerate(impl[1].params)):
+            names = [p.name for p in impl[1].params]
+        elif proc.is_event and not impl:
             ev = proc.name.rsplit("_", 1)[-1]
             names = [p.split(" ")[0] for p in EVENT_PARAMS.get(ev, [])]
-            from ..vb6.components import event_params, hosted_class
+            from ..vb6.components import slot_bytes
 
-            ctl = proc.name.rsplit("_", 1)[0]
-            host = hosted_class(proc.obj, ctl, self.project)
-            declared = event_params(self.project, host, ev) if host else None
-            if declared is not None:
-                names = declared
-            if f"{proc.obj.name}.{ctl}".lower() in self.arrays:
+            sig = self.hosted_signature(proc)
+            is_array = f"{proc.obj.name}.{proc.name.rsplit('_', 1)[0]}".lower() in self.arrays
+            if sig is not None:
+                names = [n for n, _ in sig]
+                # the declared types say where each argument sits
+                offs, off = [], 0xC
+                if is_array:
+                    offs.append(off)
+                    off += 4
+                for _, vt in sig:
+                    offs.append(off)
+                    off += slot_bytes(vt)
+            if is_array:
                 names = ["Index"] + names
-            if declared is not None and len(names) < len(offs):
-                offs = offs[:len(names)]  # a Double / Currency argument takes two slots
             if len(names) != len(offs):
                 names = []
+        if proc.is_event and not names:
+            names = self._own_event_param_names(proc, offs)
+        if not names and not proc.is_event:
+            from ..vb6.components import procedure_param_names
+
+            real = procedure_param_names(self.project, proc, self.vtable_of(proc))
+            if real and len(real) == len(offs):
+                names = real
         if not names:
             names = [f"p{i + 1}" for i in range(len(offs))]
         self._params[proc.address] = list(zip(offs, names))
         return self._params[proc.address]
+
+    def vtable_of(self, proc: Procedure) -> int | None:
+        lay = self.calls.layouts.get(id(proc.obj))
+        if lay is None:
+            return None
+        return next((vt for vt, pr in lay.methods.items() if pr is proc), None)
+
+    def _own_event_record(self, proc: Procedure):
+        from ..vb6.components import hosted_class, own_event_record
+        from ..vb6.events import EXTENDER_SLOTS
+
+        ctl, ev = proc.name.rsplit("_", 1)
+        host = hosted_class(proc.obj, ctl, self.project)
+        obj = next((o for o in self.project.objects if o.name == host), None) if host else None
+        if obj is None:
+            from ..vb6.components import withevents_source
+
+            src = withevents_source(self.project, proc.obj, proc.name)
+            return own_event_record(self.project, src[0], src[1]) if src else None
+        from ..vb6.components import own_event_names
+
+        names = own_event_names(self.project, obj)
+        m = re.fullmatch(r"Event(\d+)", ev)
+        index = int(m.group(1)) - EXTENDER_SLOTS + 1 if m else (names.index(ev) + 1 if ev in names else None)
+        return own_event_record(self.project, obj, index) if index else None
+
+    def _own_event_param_names(self, proc: Procedure, offs: list[int]) -> list[str]:
+        """``Gauge1_Event9``: event 1 of the project's own UserControl Gauge, whose records
+        keep the parameter names even in a Standard EXE."""
+        from ..vb6.components import hosted_class, own_event_params
+        from ..vb6.events import EXTENDER_SLOTS
+
+        ctl = proc.name.rsplit("_", 1)[0]
+        rec = self._own_event_record(proc)
+        if rec is None:
+            return []
+        names = [p.name for p in rec.params]
+        if f"{proc.obj.name}.{ctl}".lower() in self.arrays:
+            names = ["Index"] + names
+        return names if len(names) == len(offs) else []
+
+    def hosted_signature(self, proc: Procedure):
+        """The declared parameters of an event of one of the project's own UserControls."""
+        if not proc.is_event:
+            return None
+        from ..vb6.components import event_signature, hosted_class
+
+        ctl, ev = proc.name.rsplit("_", 1)
+        host = hosted_class(proc.obj, ctl, self.project)
+        return event_signature(self.project, host, ev) if host else None
 
     def is_function(self, proc: Procedure, insns: list[PInsn]) -> bool:
         if proc.is_main:
@@ -252,6 +321,15 @@ class PCodeDecompiler:
         fn = self.is_function(proc, insns) or (not proc.is_main and not proc.is_event
                                                 and self._used_as_function(proc))
         twins = [p for p in self.procs if p.obj is proc.obj and p.name == proc.name and p is not proc]
+        from ..vb6.components import implemented_interface, procedure_record
+
+        impl = implemented_interface(self.project, proc)
+        if impl or (not proc.is_event and not proc.name.startswith("Proc_")):
+            rec = impl[1] if impl else procedure_record(self.project, proc, self.vtable_of(proc))
+            if rec is not None and rec.invoke:
+                return {1: "Property Get", 2: "Property Let", 3: "Property Set"}.get(rec.invoke, "Property Get")
+            if rec is not None and not twins:
+                return "Function" if rec.returns or fn else "Sub"
         if twins:
             return "Property Get" if fn else "Property Let"
         return "Function" if fn else "Sub"
@@ -259,13 +337,48 @@ class PCodeDecompiler:
     def header(self, proc: Procedure, kind: str) -> str:
         scope = "Private" if proc.is_event or proc.name.startswith("Proc_") else "Public"
         params = [n for _, n in self.params(proc)]
-        if proc.is_event:
-            typed = EVENT_PARAMS.get(proc.name.rsplit("_", 1)[-1], [])
+        from ..vb6.components import implemented_interface as _impl
+
+        if proc.is_event and not _impl(self.project, proc):
+            from ..vb6.components import param_decl
+
+            sig = self.hosted_signature(proc)
+            own = self._own_event_record(proc) if sig is None else None
+            if sig is not None:
+                typed = [param_decl(n, vt) for n, vt in sig]
+            elif own is not None:
+                typed = [p.decl() for p in own.params]
+            else:
+                typed = EVENT_PARAMS.get(proc.name.rsplit("_", 1)[-1], [])
             if f"{proc.obj.name}.{proc.name.rsplit('_', 1)[0]}".lower() in self.arrays:
                 typed = ["Index As Integer"] + typed
             if len(typed) == len(params):
                 params = typed
-        return f"{scope} {kind} {proc.name}({', '.join(params)})"
+        ret = ""
+        from ..vb6.components import implemented_interface
+
+        impl = implemented_interface(self.project, proc)
+        if impl:
+            scope = "Private"
+        if impl or (not proc.is_event and scope == "Public"):
+            from dataclasses import replace
+
+            from ..vb6.components import member_signature, procedure_record
+
+            rec = impl[1] if impl else procedure_record(self.project, proc, self.vtable_of(proc))
+            sig = member_signature(self.project, proc.obj.name, proc.name, kind)
+            if rec is not None and len(rec.params) == len(params):
+                params = [replace(p, name=own).decl() for p, own in zip(rec.params, params)]
+                if rec.returns and kind in ("Function", "Property Get"):
+                    ret = f" As {rec.returns}"
+            elif sig is not None:
+                decl, rtype = sig
+                if len(decl) == len(params):
+                    params = [" ".join(x for x in (by, pname or own, f"As {t}" if t else "") if x)
+                              for (by, pname, t), own in zip(decl, params)]
+                if rtype and kind in ("Function", "Property Get"):
+                    ret = f" As {rtype}"
+        return f"{scope} {kind} {proc.name}({', '.join(params)}){ret}"
 
     # ---- decompiling -----------------------------------------------------------------------
     def decompile(self, proc: Procedure) -> str:
@@ -1482,7 +1595,8 @@ class _ProcLifter:
                 out = self.pop(st)
                 self.write_out(b, st, out, target)
             else:
-                self.emit(b, f"{target.render()} = {self.pop(st).render()}")
+                value = _strip_ad(self.pop(st))
+                self.emit(b, f"{'Set ' if invoke == 'set' else ''}{target.render()} = {value.render()}")
             return
         if not iface and lay is not None:
             iface = lay.base_iface
@@ -1617,8 +1731,18 @@ class _ProcLifter:
         cls = getattr(strip(obj), "iface", "") if obj is not None else ""
         if not cls:
             return None
-        return dispid_member(self.dec.project, cls, dispid & 0xFFFFFFFF) or (
-            dispid_member(self.dec.project, cls, (dispid & 0xFFFFFFFF) - 0x3000) if False else None)
+        found = dispid_member(self.dec.project, cls, dispid & 0xFFFFFFFF)
+        if found:
+            return found
+        # no type library (a Standard EXE): the object's own procedure records
+        from ..vb6.components import dispid_vtables
+
+        lay = self.dec.calls.by_name.get(cls.lower())
+        for vt in dispid_vtables(self.dec.project, cls, dispid & 0xFFFFFFFF) if lay else []:
+            pr = lay.methods.get(vt)
+            if pr is not None and not pr.name.startswith("Proc_"):
+                return pr.name
+        return None
 
     def _wide_name(self, ins: PInsn, ops) -> str:
         idx = ins.args[ops.index("%s")] if "%s" in ops else None
