@@ -33,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
     dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
     dec.add_argument("--project", help="a .vbdproj project file: show its renames and comments")
+    rs = sub.add_parser("resources", help="list the program's resources, or save them to a folder")
+    rs.add_argument("file")
+    rs.add_argument("-o", "--out", help="save every resource (icons as .ico, bitmaps as .bmp, ...) here")
     xr = sub.add_parser("xrefs", help="list what refers to a procedure, string, API, member or variable")
     xr.add_argument("file")
     xr.add_argument("name", nargs="?", default="",
@@ -109,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         return _disasm(project, args.name, args.typelib)
     if args.cmd == "decompile":
         return _decompile(project, args.name, args.typelib or (ws.typelib if ws else None), ws)
+    if args.cmd == "resources":
+        return _resources(project, args.out)
     if args.cmd == "xrefs":
         return _xrefs(project, args.name, args.kind, args.from_proc)
     if args.cmd == "search":
@@ -291,4 +296,23 @@ def _search(project, args) -> int:
     if not hits:
         print("no match", file=sys.stderr)
         return 1
+    return 0
+
+
+def _resources(project, out: str | None) -> int:
+    from .resources import list_resources, save_all
+
+    items = list_resources(project.image, project)
+    if out:
+        for path in save_all(items, out):
+            print(path)
+        return 0
+    for r in items:
+        where = f"{r.address:08X}" if r.address is not None else "  (.frx)"
+        print(f"{where}  {len(r.raw):7}  {r.kind:<6} {r.label}")
+        if r.kind == "text" and r.type in ("Version", "String table"):
+            for line in r.text.splitlines():
+                print(f"{'':27}{line}")
+    if not items:
+        print("no resources")
     return 0

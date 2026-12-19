@@ -27,11 +27,7 @@ EXTENSION = ".vbdproj"
 
 _IDENT = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,254}$")
 VB_KEYWORDS = {
-    k.lower() for k in """And As Boolean ByRef Byte ByVal Call Case Const Currency Date Declare Dim Do Double
-    Each Else ElseIf End Enum Erase Error Event Exit False For Function Get GoSub GoTo If Implements In
-    Integer Is Let Lib Like Long Loop Me Mod New Next Not Nothing Object On Option Optional Or ParamArray
-    Preserve Print Private Property Public RaiseEvent ReDim Resume Return Select Set Single Static Step
-    Stop String Sub Then To True Type TypeOf Until Variant Wend While With WithEvents Xor""".split()
+    k.lower() for k in ["And", "As", "Boolean", "ByRef", "Byte", "ByVal", "Call", "Case", "Const", "Currency", "Date", "Declare", "Dim", "Do", "Double", "Each", "Else", "ElseIf", "End", "Enum", "Erase", "Error", "Event", "Exit", "False", "For", "Function", "Get", "GoSub", "GoTo", "If", "Implements", "In", "Integer", "Is", "Let", "Lib", "Like", "Long", "Loop", "Me", "Mod", "New", "Next", "Not", "Nothing", "Object", "On", "Option", "Optional", "Or", "ParamArray", "Preserve", "Print", "Private", "Property", "Public", "RaiseEvent", "ReDim", "Resume", "Return", "Select", "Set", "Single", "Static", "Step", "Stop", "String", "Sub", "Then", "To", "True", "Type", "TypeOf", "Until", "Variant", "Wend", "While", "With", "WithEvents", "Xor"]
 }
 
 

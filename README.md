@@ -89,6 +89,15 @@ program with a matching `.vbdproj` beside it) restores everything. The CLI
 reads it too: `vbdec decompile my.vbdproj`, `vbdec export Program.exe -o out
 --project my.vbdproj`.
 
+**Resources:** the **Resources** tab lists the program's icons, cursors,
+bitmaps, string tables, version information, manifests and custom data, and
+the data forms keep in their `.frx` part (pictures, list items, long text).
+Images are shown (icons at their best size and colour depth), text as text
+and anything else as hex. **Save selected** writes a ready-to-use file
+(`.ico` with every image of the group, `.cur`, `.bmp`, `.png`, ...);
+**File > Export resources** saves them all. CLI: `vbdec resources
+Program.exe` lists them, `-o folder` saves them.
+
 **C# conversion:** the **C#** tab shows the Visual Basic code and its C#
 translation side by side, scrolled together. Forms become WinForms classes
 (`Form.Designer.cs` with every control, menu, position and event wired up),
@@ -136,6 +145,7 @@ vbdec decompile Program.exe     # reconstructed VB source (native or P-Code)
 vbdec decompile Program.exe cmdOK  # only procedures whose name contains cmdOK
 vbdec disasm Program.exe cmdOK  # annotated x86 or P-Code of matching procedures
 vbdec decompile Program.vbdproj  # with the renames and comments of a project file
+vbdec resources Program.exe -o res  # icons (.ico), bitmaps, version, .frx data
 vbdec xrefs Program.exe isRegKey  # every place that refers to isRegKey
 vbdec xrefs Program.exe           # everything referred to, with counts
 vbdec xrefs Program.exe --from cmdCopy_Click  # what a procedure uses, who calls it
@@ -202,6 +212,8 @@ src/vbdec/
                      frame/locals analysis, watch expressions, session
   gui/debugpanel.py  debugger menu, toolbar and panels
   xrefs.py           cross-reference index, text and byte search
+  resources.py       PE resources and .frx data, as ready-to-use files
+  gui/resourcepanel.py  Resources tab
   workspace.py       project files: renames, comments, saved patches
   gui/projectpanel.py  Edit menu (rename, comment), Save project
   gui/xrefpanel.py   Search menu and References tab
