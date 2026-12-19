@@ -80,7 +80,9 @@ def test_save_and_load(tmp_path, passgen):
     path = ws.save(str(tmp_path / "pg"))
     assert path.endswith(".vbdproj") and not ws.dirty
     data = json.loads(open(path).read())
-    assert data["format"] == "vbdec-project" and not os.path.isabs(data["exe"])
+    same_drive = os.path.splitdrive(str(tmp_path))[0].lower() == os.path.splitdrive(PASSGEN)[0].lower()
+    # relative to the project file, unless the two are on different drives (Windows)
+    assert data["format"] == "vbdec-project" and os.path.isabs(data["exe"]) != same_drive
     back = Workspace.load(path)
     assert os.path.samefile(back.exe, PASSGEN) and back.matches(PASSGEN)
     assert back.proc_names == ws.proc_names and back.comment(0x410686) == "error handler"
