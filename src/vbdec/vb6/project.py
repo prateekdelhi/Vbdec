@@ -1,0 +1,341 @@
+"""Locate and parse the VB5/VB6 project structures inside a PE image."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from ..binstruct import StructError
+from ..pe import PEError, PEImage
+from .structures import (
+    EXTERNAL_TYPE_COM,
+    EXTERNAL_TYPE_DECLARE,
+    OBJ_HAS_OPTIONAL_INFO,
+    VB_MAGIC,
+    ControlInfo,
+    ExternalDeclare,
+    ExternalTableEntry,
+    GuiTableEntry,
+    ObjectInfo,
+    ObjectTable,
+    OptionalObjectInfo,
+    ProjectInfo,
+    PublicObjectDescriptor,
+    VBHeader,
+    classify_object,
+)
+
+RUNTIME_DLLS = ("msvbvm60.dll", "msvbvm50.dll")
+EVENT_TABLE_HEADER = 0x18  # null, lpControlInfo, lpObjectInfo, QueryInterface, AddRef, Release
+
+# Sanity limits so corrupt / hostile files can't make us loop forever.
+MAX_OBJECTS = 4096
+MAX_METHODS = 8192
+MAX_CONTROLS = 8192
+MAX_EVENTS = 1024
+
+
+class NotVBError(Exception):
+    """The file is a valid PE but not a VB5/VB6 compiled binary."""
+
+
+@dataclass
+class VBMethod:
+    index: int
+    name: str | None
+    address: int
+
+
+@dataclass
+class VBEventHandler:
+    index: int
+    address: int
+
+
+@dataclass
+class VBControl:
+    name: str
+    index: int
+    control_type: int
+    event_count: int
+    handlers: list[VBEventHandler] = field(default_factory=list)
+    info: ControlInfo | None = None
+
+
+@dataclass
+class VBObject:
+    index: int
+    name: str
+    kind: str
+    object_type: int
+    descriptor: PublicObjectDescriptor
+    info: ObjectInfo | None
+    optional: OptionalObjectInfo | None
+    methods: list[VBMethod] = field(default_factory=list)
+    controls: list[VBControl] = field(default_factory=list)
+
+
+@dataclass
+class VBDeclare:
+    library: str
+    function: str
+
+
+@dataclass
+class VBProject:
+    image: PEImage
+    header_va: int
+    header: VBHeader
+    project_info: ProjectInfo
+    object_table: ObjectTable
+    runtime_dll: str | None
+    name: str
+    description: str
+    exe_name: str
+    help_file: str
+    path: str
+    objects: list[VBObject] = field(default_factory=list)
+    gui_table: list[GuiTableEntry] = field(default_factory=list)
+    declares: list[VBDeclare] = field(default_factory=list)
+    com_references: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def is_native(self) -> bool:
+        return self.project_info.lp_native_code != 0
+
+    @property
+    def code_type(self) -> str:
+        return "Native code" if self.is_native else "P-Code"
+
+    @property
+    def vb_version(self) -> str:
+        if self.runtime_dll and "50" in self.runtime_dll:
+            return "VB5"
+        return "VB6"
+
+
+# ---------------------------------------------------------------------------
+# locating the header
+# ---------------------------------------------------------------------------
+
+def _looks_like_header(img: PEImage, va: int) -> bool:
+    try:
+        if img.read(va, 4) != VB_MAGIC.encode():
+            return False
+        hdr = VBHeader.parse(img.read(va, VBHeader.size()), va)
+        return img.is_valid_va(hdr.lp_project_info)
+    except (PEError, StructError):
+        return False
+
+
+def find_vb_header(img: PEImage) -> int:
+    """Return the VA of the VBHeader.
+
+    Standard VB entry point is ``push offset VBHeader; call ThunRTMain``.
+    Falls back to scanning sections for the ``VB5!`` signature.
+    """
+    try:
+        ep = img.read(img.entry_point, 10)
+        if ep[0] == 0x68 and ep[5] == 0xE8:
+            va = int.from_bytes(ep[1:5], "little")
+            if _looks_like_header(img, va):
+                return va
+    except PEError:
+        pass
+
+    magic = VB_MAGIC.encode()
+    for sec in img.sections:
+        if not sec.raw_size:
+            continue
+        blob = img.data[sec.raw_offset : sec.raw_offset + sec.raw_size]
+        pos = blob.find(magic)
+        while pos >= 0:
+            va = sec.va + pos
+            if _looks_like_header(img, va):
+                return va
+            pos = blob.find(magic, pos + 1)
+    raise NotVBError("no VB5/VB6 header found (not a VB5/VB6 compiled binary)")
+
+
+def _runtime_dll(img: PEImage) -> str | None:
+    for dll in img.imports():
+        if dll.lower() in RUNTIME_DLLS:
+            return dll
+    return None
+
+
+# ---------------------------------------------------------------------------
+# parsing
+# ---------------------------------------------------------------------------
+
+def _safe_cstr(img: PEImage, va: int, warnings: list[str], what: str) -> str:
+    if not va:
+        return ""
+    try:
+        return img.cstr(va)
+    except PEError as exc:
+        warnings.append(f"{what}: {exc}")
+        return ""
+
+
+def _parse(img: PEImage, cls, va: int):
+    return cls.parse(img.read(va, cls.size()), va)
+
+
+def load_project(img: PEImage) -> VBProject:
+    warnings: list[str] = []
+    hdr_va = find_vb_header(img)
+    hdr = _parse(img, VBHeader, hdr_va)
+    pinfo = _parse(img, ProjectInfo, hdr.lp_project_info)
+    otable = _parse(img, ObjectTable, pinfo.lp_object_table)
+
+    def hdr_str(off: int, what: str) -> str:
+        return _safe_cstr(img, hdr_va + off, warnings, what) if off else ""
+
+    name = hdr_str(hdr.off_project_name, "project name")
+    if not name and otable.lp_project_name:
+        name = _safe_cstr(img, otable.lp_project_name, warnings, "project name")
+
+    path = pinfo.path_information.decode("utf-16-le", errors="replace").split("\0", 1)[0]
+
+    project = VBProject(
+        image=img,
+        header_va=hdr_va,
+        header=hdr,
+        project_info=pinfo,
+        object_table=otable,
+        runtime_dll=_runtime_dll(img),
+        name=name,
+        description=hdr_str(hdr.off_project_description, "project description"),
+        exe_name=hdr_str(hdr.off_project_exe_name, "exe name"),
+        help_file=hdr_str(hdr.off_project_help_file, "help file"),
+        path=path,
+        warnings=warnings,
+    )
+
+    _parse_objects(project)
+    _parse_gui_table(project)
+    _parse_externals(project)
+    return project
+
+
+def _parse_objects(project: VBProject) -> None:
+    img, ot, warnings = project.image, project.object_table, project.warnings
+    count = ot.total_objects
+    if count > MAX_OBJECTS:
+        warnings.append(f"object count {count} looks corrupt; truncating to {MAX_OBJECTS}")
+        count = MAX_OBJECTS
+    size = PublicObjectDescriptor.size()
+    for i in range(count):
+        va = ot.lp_object_array + i * size
+        try:
+            desc = _parse(img, PublicObjectDescriptor, va)
+        except (PEError, StructError) as exc:
+            warnings.append(f"object #{i}: cannot read descriptor: {exc}")
+            continue
+        obj = VBObject(
+            index=i,
+            name=_safe_cstr(img, desc.lp_object_name, warnings, f"object #{i} name") or f"Object{i}",
+            kind=classify_object(desc.object_type),
+            object_type=desc.object_type,
+            descriptor=desc,
+            info=None,
+            optional=None,
+        )
+        try:
+            _parse_object_body(project, obj)
+        except (PEError, StructError) as exc:
+            warnings.append(f"object {obj.name}: {exc}")
+        project.objects.append(obj)
+
+
+def _parse_object_body(project: VBProject, obj: VBObject) -> None:
+    img, warnings = project.image, project.warnings
+    desc = obj.descriptor
+    if desc.lp_object_info:
+        obj.info = _parse(img, ObjectInfo, desc.lp_object_info)
+        if desc.object_type & OBJ_HAS_OPTIONAL_INFO:
+            obj.optional = _parse(img, OptionalObjectInfo, desc.lp_object_info + ObjectInfo.size())
+
+    # Method names (public descriptor) and method addresses (object info).
+    names: list[str | None] = []
+    n_names = min(desc.method_count, MAX_METHODS)
+    if desc.lp_method_names and n_names:
+        for j in range(n_names):
+            ptr = img.u32(desc.lp_method_names + 4 * j)
+            names.append(_safe_cstr(img, ptr, warnings, f"{obj.name} method name") if ptr else None)
+
+    addrs: list[int] = []
+    if obj.info and obj.info.lp_methods and img.is_valid_va(obj.info.lp_methods):
+        n_addr = min(obj.info.method_count, MAX_METHODS)
+        addrs = [img.u32(obj.info.lp_methods + 4 * j) for j in range(n_addr)]
+
+    for j in range(max(len(names), len(addrs))):
+        obj.methods.append(
+            VBMethod(
+                index=j,
+                name=names[j] if j < len(names) else None,
+                address=addrs[j] if j < len(addrs) else 0,
+            )
+        )
+
+    if obj.optional and obj.optional.lp_controls and obj.optional.control_count:
+        n_ctl = obj.optional.control_count
+        if n_ctl > MAX_CONTROLS:
+            warnings.append(f"{obj.name}: control count {n_ctl} looks corrupt")
+            n_ctl = MAX_CONTROLS
+        csize = ControlInfo.size()
+        for k in range(n_ctl):
+            cinfo = _parse(img, ControlInfo, obj.optional.lp_controls + k * csize)
+            ctl = VBControl(
+                name=_safe_cstr(img, cinfo.lp_name, warnings, f"{obj.name} control name") or f"Control{k}",
+                index=cinfo.index,
+                control_type=cinfo.control_type,
+                event_count=cinfo.event_count,
+                info=cinfo,
+            )
+            if cinfo.lp_event_table and img.is_valid_va(cinfo.lp_event_table):
+                for e in range(min(cinfo.event_count, MAX_EVENTS)):
+                    addr = img.u32(cinfo.lp_event_table + EVENT_TABLE_HEADER + 4 * e)
+                    if addr:
+                        ctl.handlers.append(VBEventHandler(index=e, address=addr))
+            obj.controls.append(ctl)
+
+
+def _parse_gui_table(project: VBProject) -> None:
+    img, hdr = project.image, project.header
+    if not hdr.lp_gui_table or not hdr.form_count:
+        return
+    va = hdr.lp_gui_table
+    for i in range(min(hdr.form_count, MAX_OBJECTS)):
+        try:
+            entry = _parse(img, GuiTableEntry, va)
+        except (PEError, StructError) as exc:
+            project.warnings.append(f"GUI table entry #{i}: {exc}")
+            break
+        project.gui_table.append(entry)
+        va += entry.struct_size or GuiTableEntry.size()
+
+
+def _parse_externals(project: VBProject) -> None:
+    img, pinfo = project.image, project.project_info
+    if not pinfo.lp_external_table or not pinfo.external_count:
+        return
+    for i in range(min(pinfo.external_count, MAX_METHODS)):
+        try:
+            ent = _parse(img, ExternalTableEntry, pinfo.lp_external_table + 8 * i)
+            if ent.type == EXTERNAL_TYPE_DECLARE and ent.lp_data:
+                dec = _parse(img, ExternalDeclare, ent.lp_data)
+                project.declares.append(
+                    VBDeclare(
+                        library=_safe_cstr(img, dec.lp_library, project.warnings, "declare lib"),
+                        function=_safe_cstr(img, dec.lp_function, project.warnings, "declare fn"),
+                    )
+                )
+            elif ent.type == EXTERNAL_TYPE_COM:
+                project.com_references += 1
+        except (PEError, StructError) as exc:
+            project.warnings.append(f"external #{i}: {exc}")
+
+
+def open_file(path: str) -> VBProject:
+    return load_project(PEImage.from_file(path))

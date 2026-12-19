@@ -1,0 +1,37 @@
+"""Command-line entry point: ``vbdec info FILE`` / ``vbdec gui [FILE]``."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .pe import PEError
+from .report import format_text, project_to_dict
+from .vb6.project import NotVBError, open_file
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="vbdec", description="Visual Basic 5/6 decompiler")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    info = sub.add_parser("info", help="show project structure of a VB5/6 binary")
+    info.add_argument("file")
+    info.add_argument("--json", action="store_true", help="output JSON")
+    gui = sub.add_parser("gui", help="open the graphical interface")
+    gui.add_argument("file", nargs="?")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "gui":
+        from .gui.app import run
+
+        return run(args.file)
+
+    try:
+        project = open_file(args.file)
+    except (OSError, PEError, NotVBError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(project_to_dict(project), indent=2))
+    else:
+        print(format_text(project))
+    return 0
