@@ -1,111 +1,273 @@
-"""PySide6 desktop UI: project tree on the left, details on the right."""
+"""PySide6 desktop UI.
+
+Left: the project tree (forms, modules, classes, their procedures and the form
+designs). Right: tabs for the selected item - Source, Assembly, Form layout,
+Form source and raw Details.
+"""
 from __future__ import annotations
 
+import re
 import sys
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QPen
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QBrush,
+    QColor,
+    QFont,
+    QKeySequence,
+    QPalette,
+    QPen,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QGraphicsScene,
     QGraphicsView,
     QHeaderView,
+    QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
-    QPlainTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
+    QTreeWidgetItemIterator,
+    QVBoxLayout,
+    QWidget,
 )
 
+from ..disasm import Disassembler, hexdump
 from ..export import export_project
 from ..pe import PEError
 from ..report import format_text
 from ..vb6.forms import FormControl
 from ..vb6.frm import write_frm
+from ..vb6.procedures import Procedure, collect_procedures
 from ..vb6.project import NotVBError, VBObject, VBProject, open_file
-
-TWIPS_PER_PIXEL = 15
-CONTAINERS = {"VB.Form", "VB.MDIForm", "VB.Frame", "VB.PictureBox", "VB.UserControl"}
+from ..vb6.source import procedure_source
 
 ROLE = Qt.ItemDataRole.UserRole
-KIND_ORDER = ["Form", "UserControl", "PropertyPage", "Module", "Class"]
+TWIPS_PER_PIXEL = 15
+CONTAINERS = {"VB.Form", "VB.MDIForm", "VB.Frame", "VB.PictureBox", "VB.UserControl"}
+KIND_ORDER = ["Form", "UserControl", "PropertyPage", "UserDocument", "Module", "Class"]
 KIND_FOLDERS = {
     "Form": "Forms",
     "UserControl": "User Controls",
     "PropertyPage": "Property Pages",
+    "UserDocument": "User Documents",
     "Module": "Modules",
     "Class": "Classes",
 }
 
+THEMES = {
+    "Light": {
+        "window": "#f6f7f9", "base": "#ffffff", "text": "#1d2330", "alt": "#eef1f5",
+        "accent": "#1f4fd1", "keyword": "#1f4fd1", "comment": "#5b8a3a", "string": "#b4532a",
+        "number": "#9a3ab4", "address": "#8a93a3", "label": "#c0392b",
+    },
+    "Dark": {
+        "window": "#1e2127", "base": "#16181d", "text": "#d7dae0", "alt": "#252932",
+        "accent": "#6ea8ff", "keyword": "#6ea8ff", "comment": "#7fb36a", "string": "#e5a86b",
+        "number": "#c792ea", "address": "#6b7385", "label": "#ff7b72",
+    },
+}
+
+VB_KEYWORDS = (
+    "Public Private Friend Sub Function Property Get Let Set End If Then Else ElseIf For Each "
+    "Next To Step Do Loop While Wend Until Select Case Dim ReDim As ByVal ByRef Optional New "
+    "Nothing True False And Or Not Xor Mod Call Exit GoTo On Error Resume With Static Const "
+    "Integer Long String Boolean Byte Single Double Currency Date Variant Object Attribute "
+    "Begin BeginProperty EndProperty VERSION"
+).split()
+
 
 def _fmt(v: Any) -> str:
-    if isinstance(v, int):
+    if isinstance(v, int) and not isinstance(v, bool):
         return f"{v:#x}" if v > 9 else str(v)
     if isinstance(v, bytes):
-        return v[:32].hex(" ") + (" …" if len(v) > 32 else "")
+        return v[:48].hex(" ") + (" …" if len(v) > 48 else "")
     return str(v)
+
+
+def _fmt_char(color: str, bold: bool = False, italic: bool = False) -> QTextCharFormat:
+    f = QTextCharFormat()
+    f.setForeground(QColor(color))
+    if bold:
+        f.setFontWeight(QFont.Weight.Bold)
+    f.setFontItalic(italic)
+    return f
+
+
+class _Highlighter(QSyntaxHighlighter):
+    def __init__(self, doc, theme: dict[str, str]):
+        super().__init__(doc)
+        self.rules: list = []
+        self.set_theme(theme)
+
+    def make_rules(self, t: dict[str, str]) -> list:
+        raise NotImplementedError
+
+    def set_theme(self, t: dict[str, str]) -> None:
+        self.rules = self.make_rules(t)
+        self.rehighlight()
+
+    def highlightBlock(self, text: str) -> None:
+        for rx, fmt in self.rules:
+            for m in rx.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+class VBHighlighter(_Highlighter):
+    def make_rules(self, t):
+        return [
+            (re.compile(r"\b(" + "|".join(VB_KEYWORDS) + r")\b"), _fmt_char(t["keyword"])),
+            (re.compile(r"\b\d+(\.\d+)?\b|&H[0-9A-Fa-f]+"), _fmt_char(t["number"])),
+            (re.compile(r'"[^"]*"'), _fmt_char(t["string"])),
+            (re.compile(r"'.*$"), _fmt_char(t["comment"], italic=True)),
+        ]
+
+
+class AsmHighlighter(_Highlighter):
+    def make_rules(self, t):
+        return [
+            (re.compile(r"^[0-9A-F]{8}"), _fmt_char(t["address"])),
+            (re.compile(r"^loc_[0-9A-F]+:"), _fmt_char(t["label"], bold=True)),
+            (re.compile(r"(?<=\s)(call|jmp|j[a-z]+|ret[n]?)\b"), _fmt_char(t["keyword"], bold=True)),
+            (re.compile(r"\b0x[0-9a-f]+\b"), _fmt_char(t["number"])),
+            (re.compile(r";.*$"), _fmt_char(t["comment"], italic=True)),
+        ]
+
+
+def _code_view(font: QFont) -> QPlainTextEdit:
+    v = QPlainTextEdit(readOnly=True)
+    v.setFont(font)
+    v.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+    return v
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.project: VBProject | None = None
+        self.procs: list[Procedure] = []
+        self.disasm: Disassembler | None = None
+        self.theme_name = "Light"
         self.setWindowTitle("vbdec")
-        self.resize(1200, 760)
+        self.resize(1280, 800)
 
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        mono.setPointSize(10)
+
+        # ---- left: project tree ------------------------------------------------
+        self.filter = QLineEdit(placeholderText="Filter procedures and controls…")
+        self.filter.textChanged.connect(self._apply_filter)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Project", "Address"])
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.currentItemChanged.connect(self._on_select)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(self.filter)
+        ll.addWidget(self.tree)
 
+        # ---- right: title + tabs -----------------------------------------------
+        self.title = QLabel("Open a VB5/VB6 EXE, DLL or OCX (Ctrl+O)")
+        tf = self.title.font()
+        tf.setPointSize(tf.pointSize() + 3)
+        tf.setBold(True)
+        self.title.setFont(tf)
+        self.title.setContentsMargins(8, 6, 8, 6)
+
+        self.source = _code_view(mono)
+        self.asm = _code_view(mono)
+        self.frm_view = _code_view(mono)
+        self.summary = _code_view(mono)
+        self.scene = QGraphicsScene()
+        self.layout_view = QGraphicsView(self.scene)
         self.fields = QTableWidget(0, 2)
         self.fields.setHorizontalHeaderLabels(["Field", "Value"])
         self.fields.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.fields.verticalHeader().hide()
         self.fields.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
 
-        self.summary = QPlainTextEdit(readOnly=True)
-        mono = QFont("Consolas")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        self.summary.setFont(mono)
-
-        self.frm_view = QPlainTextEdit(readOnly=True)
-        self.frm_view.setFont(mono)
-        self.scene = QGraphicsScene()
-        self.layout_view = QGraphicsView(self.scene)
+        self.vb_hl = [VBHighlighter(v.document(), THEMES["Light"]) for v in (self.source, self.frm_view)]
+        self.asm_hl = AsmHighlighter(self.asm.document(), THEMES["Light"])
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.fields, "Details")
+        self.tabs.addTab(self.source, "Source")
+        self.tabs.addTab(self.asm, "Assembly")
         self.tabs.addTab(self.layout_view, "Form layout")
         self.tabs.addTab(self.frm_view, "Form source")
+        self.tabs.addTab(self.fields, "Details")
         self.tabs.addTab(self.summary, "Summary")
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.title)
+        rl.addWidget(self.tabs)
 
         split = QSplitter()
-        split.addWidget(self.tree)
-        split.addWidget(self.tabs)
-        split.setSizes([400, 800])
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setSizes([380, 900])
         self.setCentralWidget(split)
 
+        # ---- menus ---------------------------------------------------------------
         open_act = QAction("&Open…", self, shortcut=QKeySequence.StandardKey.Open)
         open_act.triggered.connect(self._open_dialog)
-        quit_act = QAction("E&xit", self, shortcut=QKeySequence.StandardKey.Quit)
-        quit_act.triggered.connect(self.close)
         export_act = QAction("&Export project…", self, shortcut=QKeySequence("Ctrl+E"))
         export_act.triggered.connect(self._export_dialog)
-        menu = self.menuBar().addMenu("&File")
-        menu.addAction(open_act)
-        menu.addAction(export_act)
-        menu.addSeparator()
-        menu.addAction(quit_act)
-        self.statusBar().showMessage("Open a VB5/VB6 EXE, DLL or OCX (Ctrl+O)")
+        quit_act = QAction("E&xit", self, shortcut=QKeySequence.StandardKey.Quit)
+        quit_act.triggered.connect(self.close)
+        fm = self.menuBar().addMenu("&File")
+        fm.addAction(open_act)
+        fm.addAction(export_act)
+        fm.addSeparator()
+        fm.addAction(quit_act)
+        vm = self.menuBar().addMenu("&View")
+        group = QActionGroup(self)
+        for name in THEMES:
+            act = QAction(name, self, checkable=True, checked=name == self.theme_name)
+            act.triggered.connect(lambda _=False, n=name: self.set_theme(n))
+            group.addAction(act)
+            vm.addAction(act)
+        self.statusBar().showMessage("Ready")
+        self.set_theme(self.theme_name)
 
-    # ---- loading ----------------------------------------------------------
+    # ---- theme -------------------------------------------------------------------
+    def set_theme(self, name: str) -> None:
+        self.theme_name = name
+        t = THEMES[name]
+        pal = QPalette()
+        pal.setColor(QPalette.ColorRole.Window, QColor(t["window"]))
+        pal.setColor(QPalette.ColorRole.Base, QColor(t["base"]))
+        pal.setColor(QPalette.ColorRole.AlternateBase, QColor(t["alt"]))
+        for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+            pal.setColor(role, QColor(t["text"]))
+        pal.setColor(QPalette.ColorRole.Button, QColor(t["alt"]))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor(t["accent"]))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+        app = QApplication.instance()
+        if app:
+            app.setPalette(pal)
+        self.title.setStyleSheet(f"color: {t['accent']}; letter-spacing: 1px;")
+        self.layout_view.setBackgroundBrush(QBrush(QColor(t["base"])))
+        for hl in self.vb_hl:
+            hl.set_theme(t)
+        self.asm_hl.set_theme(t)
+
+    # ---- loading -----------------------------------------------------------------
     def _open_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Open VB binary", "", "VB binaries (*.exe *.dll *.ocx);;All files (*)"
@@ -133,9 +295,11 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Cannot open file", str(exc))
             return
         p = self.project
+        self.procs = collect_procedures(p)
+        self.disasm = Disassembler(p.image) if p.is_native else None
         self.setWindowTitle(f"vbdec - {p.name or path}")
         self.statusBar().showMessage(
-            f"{p.vb_version} · {p.code_type} · {len(p.objects)} objects"
+            f"{p.vb_version} · {p.code_type} · {len(p.objects)} objects · {len(self.procs)} procedures"
             + (f" · {len(p.warnings)} warnings" if p.warnings else "")
         )
         self.summary.setPlainText(format_text(p))
@@ -145,49 +309,39 @@ class MainWindow(QMainWindow):
         p = self.project
         assert p is not None
         self.tree.clear()
-        root = QTreeWidgetItem([f"{p.name} ({p.code_type})", f"{p.header_va:#010x}"])
+        root = QTreeWidgetItem([f"{p.name}  ({p.code_type})", f"{p.header_va:#010x}"])
         root.setData(0, ROLE, ("project", p))
         self.tree.addTopLevelItem(root)
+        by_obj: dict[int, list[Procedure]] = {}
+        for pr in self.procs:
+            by_obj.setdefault(pr.obj.index, []).append(pr)
 
-        folders: dict[str, QTreeWidgetItem] = {}
         for kind in KIND_ORDER:
             objs = [o for o in p.objects if o.kind == kind]
             if not objs:
                 continue
-            folder = QTreeWidgetItem([KIND_FOLDERS[kind], ""])
+            folder = QTreeWidgetItem([f"{KIND_FOLDERS[kind]} ({len(objs)})", ""])
             root.addChild(folder)
-            folders[kind] = folder
+            folder.setExpanded(True)
             for o in objs:
                 oi = QTreeWidgetItem([o.name, f"{o.descriptor.address:#010x}"])
                 oi.setData(0, ROLE, ("object", o))
                 folder.addChild(oi)
                 if o.form:
-                    oi.addChild(self._form_item(o, o.form.root))
-                if o.controls:
-                    ctl_root = QTreeWidgetItem(["Controls", ""])
-                    oi.addChild(ctl_root)
-                    for c in o.controls:
-                        ci = QTreeWidgetItem([c.name, ""])
-                        ci.setData(0, ROLE, ("control", c))
-                        ctl_root.addChild(ci)
-                        for h in c.handlers:
-                            hi = QTreeWidgetItem([f"{c.name} event #{h.index}", f"{h.address:#010x}"])
-                            hi.setData(0, ROLE, ("handler", h))
-                            ci.addChild(hi)
-                for m in o.methods:
-                    mi = QTreeWidgetItem(
-                        [m.name or f"<method {m.index}>", f"{m.address:#010x}" if m.address else ""]
-                    )
-                    mi.setData(0, ROLE, ("method", m))
-                    oi.addChild(mi)
+                    design = QTreeWidgetItem(["Form design", ""])
+                    design.setData(0, ROLE, ("object", o))
+                    oi.addChild(design)
+                    design.addChild(self._form_item(o, o.form.root))
+                for pr in by_obj.get(o.index, []):
+                    pi = QTreeWidgetItem([pr.name, f"{pr.address:#010x}"])
+                    pi.setData(0, ROLE, ("proc", pr))
+                    oi.addChild(pi)
         if p.declares:
-            dec = QTreeWidgetItem(["Declares", ""])
+            dec = QTreeWidgetItem([f"Declares ({len(p.declares)})", ""])
             root.addChild(dec)
             for d in p.declares:
-                dec.addChild(QTreeWidgetItem([f'{d.function} Lib "{d.library}"', ""]))
+                dec.addChild(QTreeWidgetItem([f'{d.function}  Lib "{d.library}"', ""]))
         root.setExpanded(True)
-        for f in folders.values():
-            f.setExpanded(True)
         self.tree.setCurrentItem(root)
 
     def _form_item(self, obj: VBObject, ctl: FormControl) -> QTreeWidgetItem:
@@ -198,7 +352,37 @@ class MainWindow(QMainWindow):
             item.addChild(self._form_item(obj, c))
         return item
 
-    # ---- form preview -----------------------------------------------------
+    def _apply_filter(self, text: str) -> None:
+        text = text.strip().lower()
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value():
+            item = it.value()
+            data = item.data(0, ROLE)
+            leaf = data and data[0] in ("proc", "formctl")
+            item.setHidden(bool(text) and bool(leaf) and text not in item.text(0).lower())
+            it += 1
+
+    # ---- views ---------------------------------------------------------------------
+    def _show_proc(self, pr: Procedure) -> None:
+        self.title.setText(f"RECONSTRUCTED SOURCE   {pr.qualified_name}")
+        self.source.setPlainText(procedure_source(pr))
+        try:
+            if pr.kind == "native" and self.disasm:
+                lines = self.disasm.procedure(pr.address)
+            else:
+                lines = hexdump(self.project.image, pr.body_start, pr.body_size)
+        except PEError as exc:
+            self.asm.setPlainText(f"; cannot read code: {exc}")
+            return
+        out = []
+        if pr.kind == "pcode":
+            out.append("; P-Code bytes (the P-Code disassembler comes in the next phase)")
+        for ln in lines:
+            if ln.label:
+                out.append(f"loc_{ln.address:08X}:")
+            out.append(f"{ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text()}")
+        self.asm.setPlainText("\n".join(out))
+
     def _show_form(self, obj: VBObject | None, selected: FormControl | None = None) -> None:
         self.scene.clear()
         if not obj or not obj.form:
@@ -209,9 +393,11 @@ class MainWindow(QMainWindow):
         root = obj.form.root
         w = (root.prop("ClientWidth") or 4800) / TWIPS_PER_PIXEL
         h = (root.prop("ClientHeight") or 3600) / TWIPS_PER_PIXEL
+        self.scene.addRect(0, -24, w, 24, QPen(QColor("#2a4d9b")), QBrush(QColor("#3a6ad4")))
+        cap = self.scene.addText(str(root.prop("Caption") or root.name))
+        cap.setDefaultTextColor(QColor("white"))
+        cap.setPos(4, -24)
         self.scene.addRect(0, 0, w, h, QPen(QColor("#555")), QBrush(QColor("#ece9d8")))
-        title = self.scene.addText(root.name)
-        title.setPos(2, -22)
         self._draw_children(root, 0, 0, selected)
 
     def _draw_children(self, parent: FormControl, ox: float, oy: float, selected) -> None:
@@ -223,51 +409,58 @@ class MainWindow(QMainWindow):
             cw = c.prop("Width") / TWIPS_PER_PIXEL
             ch = (c.prop("Height") or 0) / TWIPS_PER_PIXEL
             pen = QPen(QColor("#d00" if c is selected else "#335"), 2 if c is selected else 1)
-            self.scene.addRect(x, y, cw, ch, pen, QBrush(QColor(255, 255, 255, 160)))
-            label = self.scene.addText(c.name)
+            self.scene.addRect(x, y, cw, ch, pen, QBrush(QColor(255, 255, 255, 170)))
+            label = self.scene.addText(str(c.prop("Caption") or c.name))
+            label.setDefaultTextColor(QColor("#222"))
             label.setPos(x + 1, y + 1)
             if c.type_name in CONTAINERS:
                 self._draw_children(c, x, y, selected)
 
-    # ---- details ----------------------------------------------------------
     def _on_select(self, item: QTreeWidgetItem | None, _prev: Any = None) -> None:
         rows: list[tuple[str, Any]] = []
         data = item.data(0, ROLE) if item else None
-        if data:
-            kind, obj = data
-            if kind == "project":
-                p: VBProject = obj
-                rows += [("Project name", p.name), ("Description", p.description),
-                         ("EXE name", p.exe_name), ("Path", p.path),
-                         ("Runtime", p.runtime_dll), ("Code type", p.code_type)]
-                rows += [(f"VBHeader.{k}", v) for k, v in p.header.as_dict().items()]
-                rows += [(f"ProjectInfo.{k}", v) for k, v in p.project_info.as_dict().items()
-                         if k != "path_information"]
-                rows += [(f"ObjectTable.{k}", v) for k, v in p.object_table.as_dict().items()]
-            elif kind == "object":
-                rows += [("Name", obj.name), ("Kind", obj.kind)]
-                rows += [(f"Descriptor.{k}", v) for k, v in obj.descriptor.as_dict().items()]
-                if obj.info:
-                    rows += [(f"ObjectInfo.{k}", v) for k, v in obj.info.as_dict().items()]
-                if obj.optional:
-                    rows += [(f"Optional.{k}", v) for k, v in obj.optional.as_dict().items()]
-            elif kind == "control":
-                rows += [("Name", obj.name)]
-                if obj.info:
-                    rows += [(f"ControlInfo.{k}", v) for k, v in obj.info.as_dict().items()]
-            elif kind in ("method", "handler"):
-                rows += [(k, v) for k, v in vars(obj).items()]
-            elif kind == "formctl":
-                owner, ctl = obj
-                rows += [("Name", ctl.name), ("Type", ctl.type_name), ("Block", ctl.offset),
-                         ("Index", ctl.array_index)]
-                rows += [(p.name, p.value if p.frx is None else f".frx @ {p.frx.offset:#06x}")
-                         for p in ctl.properties]
-                if ctl.unparsed:
-                    rows.append(("<undecoded>", ctl.unparsed))
-                self._show_form(owner, ctl)
-            if kind == "object":
-                self._show_form(obj)
+        if not data:
+            return
+        kind, obj = data
+        if kind == "project":
+            p: VBProject = obj
+            self.title.setText(f"PROJECT   {p.name}")
+            rows += [("Project name", p.name), ("Description", p.description),
+                     ("EXE name", p.exe_name), ("Path", p.path),
+                     ("Runtime", p.runtime_dll), ("Code type", p.code_type)]
+            rows += [(f"VBHeader.{k}", v) for k, v in p.header.as_dict().items()]
+            rows += [(f"ProjectInfo.{k}", v) for k, v in p.project_info.as_dict().items()
+                     if k != "path_information"]
+            rows += [(f"ObjectTable.{k}", v) for k, v in p.object_table.as_dict().items()]
+            self.tabs.setCurrentWidget(self.summary)
+        elif kind == "object":
+            self.title.setText(f"{obj.kind.upper()}   {obj.name}")
+            rows += [("Name", obj.name), ("Kind", obj.kind)]
+            rows += [(f"Descriptor.{k}", v) for k, v in obj.descriptor.as_dict().items()]
+            if obj.info:
+                rows += [(f"ObjectInfo.{k}", v) for k, v in obj.info.as_dict().items()]
+            if obj.optional:
+                rows += [(f"Optional.{k}", v) for k, v in obj.optional.as_dict().items()]
+            self._show_form(obj)
+            self.tabs.setCurrentWidget(self.layout_view if obj.form else self.fields)
+        elif kind == "formctl":
+            owner, ctl = obj
+            self.title.setText(f"CONTROL   {owner.name}.{ctl.name}")
+            rows += [("Name", ctl.name), ("Type", ctl.type_name), ("Block", ctl.offset),
+                     ("Index", ctl.array_index)]
+            rows += [(p.name, p.value if p.frx is None else f".frx @ {p.frx.offset:#06x}")
+                     for p in ctl.properties]
+            if ctl.unparsed:
+                rows.append(("<undecoded>", ctl.unparsed))
+            self._show_form(owner, ctl)
+            if self.tabs.currentWidget() not in (self.layout_view, self.frm_view, self.fields):
+                self.tabs.setCurrentWidget(self.layout_view)
+        elif kind == "proc":
+            pr: Procedure = obj
+            rows += [(k, v) for k, v in vars(pr).items() if k != "obj"]
+            self._show_proc(pr)
+            if self.tabs.currentWidget() not in (self.source, self.asm, self.fields):
+                self.tabs.setCurrentWidget(self.source)
         self.fields.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.fields.setItem(r, 0, QTableWidgetItem(k))
@@ -277,6 +470,7 @@ class MainWindow(QMainWindow):
 
 def run(path: str | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyle("Fusion")
     win = MainWindow()
     win.show()
     if path:

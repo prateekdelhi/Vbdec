@@ -324,6 +324,7 @@ def _decode_stub(img: PEImage, index: int, stub: int, method_addrs: dict[int, in
     if code[:4] == b"\x81\x6c\x24\x04" and code[8] == 0xE9:
         h.stub_kind = "native"
         h.target = (stub + 13 + int.from_bytes(code[9:13], "little", signed=True)) & 0xFFFFFFFF
+        h.method_index = method_addrs.get(h.target)
     elif code[0] == 0xB8 and code[5:9] == b"\x66\x3d\x33\xc0" and code[9] == 0xBA:
         h.stub_kind = "pcode"
         h.target = int.from_bytes(code[10:14], "little")

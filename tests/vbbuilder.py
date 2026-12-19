@@ -79,6 +79,19 @@ class Section:
         return self.alloc(s.encode("latin-1") + b"\0", 1)
 
 
+def _method_body(s: "Section", iat: int, native: bool, j: int) -> int:
+    """Native: a tiny real function. P-code: a body followed by its ProcDscInfo."""
+    if native:
+        text = f"Hello{j}".encode("utf-16-le")
+        lit = s.alloc(struct.pack("<I", len(text)) + text + b"\0\0") + 4
+        code = (b"\x55\x8b\xec\x68" + struct.pack("<I", lit) + b"\xff\x15" + struct.pack("<I", iat)
+                + b"\x85\xc0\x74\x01\x40\x5d\xc2\x04\x00")
+        return s.alloc(code, 16)
+    body = bytes([0xF4, j & 0xFF, 0x13, 0x00])  # placeholder p-code
+    s.alloc(body, 4)
+    return s.alloc(struct.pack("<IHHH", 0, 4, 0x10, len(body)) + b"\0" * 6, 1)
+
+
 def build_vb6_exe(
     project_name: str = "Project1",
     exe_name: str = "Project1",
@@ -118,7 +131,7 @@ def build_vb6_exe(
         name_ptrs = [s.cstr(n) if n else 0 for n in spec.method_names]
         names_va = s.alloc(struct.pack(f"<{len(name_ptrs)}I", *name_ptrs)) if name_ptrs else 0
         # fake method bodies: 0x10 bytes each
-        method_addrs = [s.alloc(b"\xcc" * 0x10, 16) for _ in spec.method_names]
+        method_addrs = [_method_body(s, iat, native, j) for j, _ in enumerate(spec.method_names)]
         methods_va = s.alloc(struct.pack(f"<{len(method_addrs)}I", *method_addrs)) if method_addrs else 0
 
         stub_engine = 0x401000
