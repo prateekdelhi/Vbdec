@@ -22,6 +22,10 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("--csharp", action="store_true", help="write a C# WinForms project instead")
     conv = sub.add_parser("convert", help="translate a VB6 source file (.frm/.bas/.cls) to C#")
     conv.add_argument("file")
+    dis = sub.add_parser("disasm", help="print the annotated assembly of native procedures")
+    dis.add_argument("file")
+    dis.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
+    dis.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
     gui = sub.add_parser("gui", help="open the graphical interface")
     gui.add_argument("file", nargs="?")
     args = ap.parse_args(argv)
@@ -59,8 +63,48 @@ def main(argv: list[str] | None = None) -> int:
         for path in export_project(project, args.out):
             print(path)
         return 0
+    if args.cmd == "disasm":
+        return _disasm(project, args.name, args.typelib)
     if args.json:
         print(json.dumps(project_to_dict(project), indent=2))
     else:
         print(format_text(project))
+    return 0
+
+
+def _disasm(project, name: str, typelib: str | None) -> int:
+    from .disasm import Disassembler
+    from .vb6.members import MemberTables
+    from .vb6.objcalls import ObjectCallResolver
+    from .vb6.procedures import collect_procedures
+
+    if not project.is_native:
+        print("error: this program is compiled to P-Code, not native code", file=sys.stderr)
+        return 1
+    tables = MemberTables.builtin()
+    if typelib:
+        tables.add_typelib(typelib)
+    procs = collect_procedures(project)
+    calls = ObjectCallResolver(project, procs, tables)
+    dis = Disassembler(project.image)
+    shown = 0
+    for pr in procs:
+        if name.lower() not in pr.qualified_name.lower():
+            continue
+        try:
+            lines = dis.procedure(pr.address)
+        except PEError as exc:
+            print(f"; {pr.qualified_name}: {exc}")
+            continue
+        notes = calls.resolve(pr, lines)
+        print(f"\n; ---- {pr.qualified_name} ----")
+        for ln in lines:
+            if ln.label:
+                print(f"loc_{ln.address:08X}:")
+            note = notes.get(ln.address)
+            print(f"  {ln.address:08X}  {ln.text(note.text if note else '')}")
+        shown += 1
+    if not shown:
+        print(f"error: no procedure matches {name!r}", file=sys.stderr)
+        return 1
     return 0

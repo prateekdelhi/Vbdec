@@ -9,6 +9,8 @@ from capstone import x86
 from .pe import PEError, PEImage
 
 MAX_INSNS = 20000
+# runtime functions that never return: code after a call to them belongs elsewhere
+NORETURN = {"__vbaErrorOverflow", "__vbaGenerateBoundsError", "__vbaFPException"}
 MAX_SPAN = 0x40000
 
 
@@ -21,9 +23,11 @@ class Line:
     comment: str = ""
     label: bool = False  # address is a branch target
 
-    def text(self) -> str:
+    def text(self, note: str = "") -> str:
+        """The instruction with its comment; ``note`` (e.g. a named object call) is appended."""
         s = f"{self.mnemonic} {self.operands}".strip()
-        return f"{s:<44}; {self.comment}" if self.comment else s
+        comment = f"{self.comment}  {note}" if self.comment and note else (self.comment or note)
+        return f"{s:<44}; {comment}" if comment else s
 
 
 class Disassembler:
@@ -115,6 +119,8 @@ class Disassembler:
                         targets.add(tgt)
                         todo.append(tgt)
                 if insn.group(capstone.CS_GRP_RET) or (is_jump and insn.mnemonic == "jmp"):
+                    break
+                if insn.group(capstone.CS_GRP_CALL) and lines[pc].comment in NORETURN:
                     break
                 pc += insn.size
         out = [lines[a] for a in sorted(lines)]

@@ -91,5 +91,15 @@ def test_project_and_handlers(program):
     named = {n for n in handlers if "_Event" not in n}
     assert named == handlers  # every handler got its real event name
     forms_with_source = {f.name.split(".")[1] for f in SAMPLES.glob(f"{program}.*.frm")}
-    ours = {x.name for x in collect_procedures(p) if x.obj.name in forms_with_source}
-    assert ours == sources
+    ours = [x for x in collect_procedures(p) if x.obj.name in forms_with_source]
+    assert {x.name for x in ours if x.is_event} == sources
+    # every other Sub/Function is found too (through the method link table), with its
+    # real name where the program keeps it
+    others = set()
+    for f in SAMPLES.glob(f"{program}.*.frm"):
+        others |= set(re.findall(r"^(?:Private |Public )?(?:Sub|Function) (\w+)\(",
+                                 f.read_text(encoding="latin-1"), re.M))
+    others -= sources
+    rest = [x.name for x in ours if not x.is_event]
+    assert len(rest) == len(others)
+    assert {n for n in rest if not n.startswith("Proc_")} <= others

@@ -1,0 +1,113 @@
+"""Built-in member data for VB6's own objects.
+
+Every entry was measured on compiled programs whose source code is known
+(the samples in ``tests/samples``): the offset of each ``call [vtable+N]``
+was matched to the statement that produced it. Members that the samples
+never use are not listed; a type library (``VB6.OLB`` from your own Visual
+Basic 6 installation) fills those in when it is loaded.
+
+Entries are ``offset: (name, kind)`` with kind ``get``, ``let``, ``set`` or
+``method``.
+"""
+
+# Interface IIDs that the compiler passes to __vbaHresultCheckObj. Control
+# interfaces are also derived from each program's own control GUIDs.
+IIDS: dict[str, str] = {
+    "FCFB3D22-A0FA-1068-A738-08002B3371B5": "Global",
+    "33AD4F49-6699-11CF-B70C-00AA0060D393": "Clipboard",
+    "33AD4F79-6699-11CF-B70C-00AA0060D393": "App",
+}
+
+# IUnknown + IDispatch, shared by every interface.
+COMMON: dict[int, tuple[str, str]] = {
+    0x00: ("QueryInterface", "method"),
+    0x04: ("AddRef", "method"),
+    0x08: ("Release", "method"),
+    0x0C: ("GetTypeInfoCount", "method"),
+    0x10: ("GetTypeInfo", "method"),
+    0x14: ("GetIDsOfNames", "method"),
+    0x18: ("Invoke", "method"),
+}
+
+MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
+    # The global object behind Unload, App, Clipboard, ... (IUnknown only, no IDispatch)
+    "Global": {
+        0x10: ("Unload", "method"),
+        0x14: ("App", "get"),
+        0x1C: ("Clipboard", "get"),
+    },
+    "Form": {
+        0x50: ("Caption", "get"),
+        0x54: ("Caption", "let"),
+        0x64: ("BackColor", "let"),
+        0x1BC: ("Visible", "let"),
+        0x1C0: ("Tag", "get"),
+        0x1C4: ("Tag", "let"),
+    },
+    "Label": {
+        0x50: ("Caption", "get"),
+        0x54: ("Caption", "let"),
+    },
+    "CheckBox": {
+        0x50: ("Caption", "get"),
+        0x54: ("Caption", "let"),
+        0xE0: ("Value", "get"),
+        0xE4: ("Value", "let"),
+        0x108: ("Tag", "get"),
+        0x10C: ("Tag", "let"),
+    },
+    "TextBox": {
+        0xA0: ("Text", "get"),
+        0xA4: ("Text", "let"),
+    },
+    "ComboBox": {
+        0xA8: ("Text", "get"),
+        0xAC: ("Text", "let"),
+        0xE8: ("List", "get"),
+        0xF8: ("ListCount", "get"),
+        0x140: ("Tag", "get"),
+        0x144: ("Tag", "let"),
+        0x1E8: ("Clear", "method"),
+        0x1EC: ("AddItem", "method"),
+    },
+    "ListBox": {
+        0xD8: ("ListCount", "get"),
+        0xE8: ("List", "get"),
+        0x138: ("Selected", "get"),
+        0x13C: ("Selected", "let"),
+        0x140: ("SelCount", "get"),
+        0x1E8: ("Clear", "method"),
+        0x1EC: ("AddItem", "method"),
+    },
+    "HScrollBar": {
+        0xB8: ("Value", "get"),
+        0xBC: ("Value", "let"),
+    },
+    "Timer": {
+        0x58: ("Enabled", "get"),
+        0x5C: ("Enabled", "let"),
+    },
+    "Menu": {
+        0x68: ("Checked", "get"),
+        0x6C: ("Checked", "let"),
+    },
+    "Clipboard": {
+        0x50: ("Clear", "method"),
+        0x5C: ("GetText", "method"),
+        0x60: ("SetText", "method"),
+    },
+    "App": {
+        0xB8: ("Major", "get"),
+        0xC0: ("Minor", "get"),
+        0xC8: ("Revision", "get"),
+    },
+}
+
+# Members whose value is another object: (interface, offset) -> its interface.
+OBJECT_RETURNS: dict[tuple[str, int], str] = {
+    ("Global", 0x14): "App",
+    ("Global", 0x1C): "Clipboard",
+}
+
+# Properties whose -1/0 values read better as True/False.
+BOOLEAN_PROPS = {"Enabled", "Visible", "Checked", "Selected", "Locked", "TabStop", "Cancel", "Default"}

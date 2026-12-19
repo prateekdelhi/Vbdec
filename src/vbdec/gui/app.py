@@ -47,6 +47,8 @@ from PySide6.QtWidgets import (
 
 from ..convert.project import ProjectConverter, convert_source_text, decompiled_sources, export_csharp
 from ..disasm import Disassembler, hexdump
+from ..vb6.members import MemberTables
+from ..vb6.objcalls import ObjectCallResolver
 from ..export import export_project
 from ..pe import PEError
 from ..report import format_text
@@ -180,6 +182,9 @@ class MainWindow(QMainWindow):
         self.current_ip: int | None = None
         self._current_proc: Procedure | None = None
         self._asm_lines: dict = {}
+        self.calls = None  # ObjectCallResolver for native code
+        self.typelib_path: str | None = None
+        self._notes: dict = {}
         self.setWindowTitle("vbdec")
         self.resize(1280, 800)
 
@@ -262,6 +267,10 @@ class MainWindow(QMainWindow):
         cs_file = QAction("Convert VB source file to C#…", self)
         cs_file.triggered.connect(self._convert_file_dialog)
         fm.addAction(cs_file)
+        tlb = QAction("Load VB6 &type library (VB6.OLB)…", self)
+        tlb.setToolTip("Name every member of VB's controls using the VB6.OLB from your own VB6 installation")
+        tlb.triggered.connect(self._typelib_dialog)
+        fm.addAction(tlb)
         fm.addSeparator()
         fm.addAction(quit_act)
         vm = self.menuBar().addMenu("&View")
@@ -399,6 +408,7 @@ class MainWindow(QMainWindow):
         )
         self.summary.setPlainText(format_text(p))
         self._asm_lines.clear()
+        self._make_resolver()
         self.current_ip = None
         self.debug.project_loaded()
         self.patch.project_loaded()
@@ -479,6 +489,48 @@ class MainWindow(QMainWindow):
                 self._asm_lines[pr.address] = hexdump(self.project.image, pr.body_start, pr.body_size)
         return self._asm_lines[pr.address]
 
+    def _make_resolver(self) -> None:
+        """Set up naming of object calls (Me.Caption, Text1.Text = …) for native code."""
+        self._notes.clear()
+        self.calls = None
+        p = self.project
+        if p is None or not p.is_native:
+            return
+        try:
+            tables = MemberTables.builtin()
+            if self.typelib_path:
+                tables.add_typelib(self.typelib_path)
+            self.calls = ObjectCallResolver(p, self.procs, tables)
+        except Exception as exc:  # naming is a help, never a reason to fail loading
+            self.statusBar().showMessage(f"Object calls are not named: {exc}")
+
+    def _typelib_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load VB6 type library", "", "Type libraries (*.olb *.tlb *.dll *.ocx);;All files (*)")
+        if not path:
+            return
+        try:
+            MemberTables().add_typelib(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Cannot read type library", str(exc))
+            return
+        self.typelib_path = path
+        self._make_resolver()
+        self.statusBar().showMessage(f"Member names from {path}")
+        self.refresh_assembly()
+
+    def call_notes(self, pr: Procedure, lines) -> dict:
+        """address -> CallInfo for the object calls of a native procedure."""
+        if self.calls is None or pr.kind != "native":
+            return {}
+        key = (pr.address, id(lines))
+        if key not in self._notes:
+            try:
+                self._notes[key] = self.calls.resolve(pr, lines)
+            except Exception:
+                self._notes[key] = {}
+        return self._notes[key]
+
     def refresh_assembly(self, focus: int | None = None) -> None:
         pr = self._current_proc
         if pr is None:
@@ -495,6 +547,7 @@ class MainWindow(QMainWindow):
         target_line = None
         focus = focus if focus is not None else self.current_ip
         patched = self.patch.patched_addresses()
+        notes = self.call_notes(pr, lines)
         for ln in lines:
             if ln.label:
                 out.append(f"   loc_{ln.address:08X}:")
@@ -502,7 +555,7 @@ class MainWindow(QMainWindow):
             if ln.address == focus:
                 target_line = len(out)
             edited = "   ✎ patched" if ln.address in patched else ""
-            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text()}{edited}")
+            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text(note.text if (note := notes.get(ln.address)) else '')}{edited}")
         bar = self.asm.verticalScrollBar().value()
         self.asm.setPlainText("\n".join(out))
         if target_line is not None:

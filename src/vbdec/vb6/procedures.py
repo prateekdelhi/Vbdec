@@ -89,8 +89,51 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
                     continue
             seen.add(p.address)
             procs.append(p)
+        links = method_links(img, obj) if native else []
+        link_of = {t: i for i, t in enumerate(links) if t}
         for label, target in native_events:
             if target not in seen and img.is_valid_va(target):
                 seen.add(target)
-                procs.append(Procedure(obj, label, "native", target, None, True))
+                procs.append(Procedure(obj, label, "native", target, link_of.get(target), True))
+        # Every procedure of a native object has a link thunk, private ones included.
+        # The first entries are the get/let accessors of public variables (no code of ours).
+        skip = max(len(links) - len(obj.methods), 0)
+        for i, target in enumerate(links):
+            if i < skip or not target or target in seen or not img.is_valid_va(target):
+                continue
+            m = obj.methods[i - skip] if i - skip < len(obj.methods) else None
+            name = (m.name if m and m.name else None) or f"Proc_{obj.index}_{i}"
+            seen.add(target)
+            procs.append(Procedure(obj, name, "native", target, i, False))
+        if links:
+            for p in procs:
+                if p.obj is obj and p.method_index is None and p.address in link_of:
+                    p.method_index = link_of[p.address]
     return procs
+
+
+def method_links(img: PEImage, obj: VBObject) -> list[int]:
+    """Targets of a native object's method link thunks (``jmp rel32``), by link index.
+
+    The link index is also the procedure's vtable slot: for a form the slot of
+    link ``i`` is at offset 0x6F8 + 4*i (after the _Form members and 256
+    control accessors)."""
+    opt = obj.optional
+    if opt is None or not opt.lp_events or not 0 < opt.event_count < 0x4000:
+        return []
+    out = []
+    for i in range(opt.event_count):
+        try:
+            th = img.u32(opt.lp_events + 4 * i)
+            if not th or not img.is_valid_va(th):
+                out.append(0)
+                continue
+            code = img.read(th, 13)
+        except PEError:
+            out.append(0)
+            continue
+        if code[0] == 0xE9:
+            out.append((th + 5 + struct.unpack_from("<i", code, 1)[0]) & 0xFFFFFFFF)
+        else:
+            out.append(follow_native_stub(img, th) if code[:4] == NATIVE_STUB else 0)
+    return out

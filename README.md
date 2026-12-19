@@ -25,6 +25,18 @@ CLI and desktop viewer.
 runtime/API names and string literals, P-Code byte view. Decompiling procedure
 bodies back to VB statements is the next phase.
 
+**Named object calls (native code):** the Assembly tab names what each
+`call [eax+N]` does: `chkAutomatic.Value`, `tmrAutomatic.Enabled = True`,
+`Clipboard.SetText`, `App.Major`, `Me.Caption = …`, `frmSpecial.Visible = True`,
+calls to the program's own procedures (`Me.isRegKey`) and to the public
+variables of other forms. vbdec follows `Me`, control accessors, form default
+instances and VB's global object through each procedure and also uses the
+interface IID that the compiler passes to `__vbaHresultCheckObj`. The built-in
+member table covers what the sample programs use; to name every member of
+every control, load the `VB6.OLB` from your own Visual Basic 6 installation
+(**File > Load VB6 type library**, or `vbdec disasm --typelib VB6.OLB`).
+vbdec does not ship that file.
+
 **C# conversion:** the **C#** tab shows the Visual Basic code and its C#
 translation side by side, scrolled together. Forms become WinForms classes
 (`Form.Designer.cs` with every control, menu, position and event wired up),
@@ -68,6 +80,7 @@ vbdec info --json Program.exe   # machine-readable
 vbdec export Program.exe -o out # write .vbp/.frm/.frx/.bas/.cls
 vbdec export --csharp Program.exe -o out  # C# WinForms project (.csproj)
 vbdec convert Form1.frm         # translate VB6 source to C#
+vbdec disasm Program.exe cmdOK  # annotated assembly of matching procedures
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
 
@@ -115,6 +128,9 @@ src/vbdec/
   vb6/frm.py         .frm/.frx writer
   export.py          project export
   patch.py           edits to a compiled program, saved as a new EXE
+  typelib.py         COM type library (MSFT) reader, e.g. for VB6.OLB
+  vb6/objcalls.py    names object calls in native code (vtable tracking)
+  vb6/members*.py    member tables: built in, or from a type library
   convert/           VB6 -> C#: parser, statement/expression translator,
                      WinForms designer writer, project (.csproj) export
   debugger/          live debugger: Win32 engine, VB value reader,
