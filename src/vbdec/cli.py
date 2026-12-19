@@ -16,6 +16,9 @@ def main(argv: list[str] | None = None) -> int:
     info = sub.add_parser("info", help="show project structure of a VB5/6 binary")
     info.add_argument("file")
     info.add_argument("--json", action="store_true", help="output JSON")
+    exp = sub.add_parser("export", help="write .vbp/.frm/.frx/.bas/.cls files")
+    exp.add_argument("file")
+    exp.add_argument("-o", "--out", required=True, help="output folder")
     gui = sub.add_parser("gui", help="open the graphical interface")
     gui.add_argument("file", nargs="?")
     args = ap.parse_args(argv)
@@ -30,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, PEError, NotVBError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if args.cmd == "export":
+        from .export import export_project
+
+        for path in export_project(project, args.out):
+            print(path)
+        return 0
     if args.json:
         print(json.dumps(project_to_dict(project), indent=2))
     else:

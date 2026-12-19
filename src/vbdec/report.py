@@ -3,7 +3,36 @@ from __future__ import annotations
 
 from typing import Any
 
+from .vb6.forms import Font, FormControl
 from .vb6.project import VBProject
+
+
+def _ctl_dict(c: FormControl) -> dict[str, Any]:
+    props = {}
+    for p in c.properties:
+        v = p.value
+        if isinstance(v, Font):
+            v = vars(v)
+        props[p.name] = v
+    return {
+        "name": c.name,
+        "type": c.type_name,
+        "index": c.array_index,
+        "properties": props,
+        "undecoded_bytes": len(c.unparsed),
+        "children": [_ctl_dict(x) for x in c.children],
+    }
+
+
+def _tree_lines(c: FormControl, depth: int) -> list[str]:
+    idx = f"({c.array_index})" if c.array_index is not None else ""
+    geo = ""
+    if c.prop("Width") is not None:
+        geo = f"  [{c.prop('Left')},{c.prop('Top')} {c.prop('Width')}x{c.prop('Height')}]"
+    out = [f"{'    ' * depth}{c.type_name} {c.name}{idx}{geo}"]
+    for ch in c.children:
+        out += _tree_lines(ch, depth + 1)
+    return out
 
 
 def project_to_dict(p: VBProject) -> dict[str, Any]:
@@ -28,12 +57,17 @@ def project_to_dict(p: VBProject) -> dict[str, Any]:
                 "methods": [
                     {"index": m.index, "name": m.name, "address": m.address} for m in o.methods
                 ],
+                "form": _ctl_dict(o.form.root) if o.form else None,
                 "controls": [
                     {
                         "name": c.name,
                         "index": c.index,
                         "event_count": c.event_count,
-                        "handlers": [{"event": h.index, "address": h.address} for h in c.handlers],
+                        "handlers": [
+                            {"event": h.index, "stub": h.address, "kind": h.stub_kind,
+                             "target": h.target, "method_index": h.method_index}
+                            for h in c.handlers
+                        ],
                     }
                     for c in o.controls
                 ],
@@ -61,10 +95,15 @@ def format_text(p: VBProject) -> str:
     ]
     for o in p.objects:
         lines.append(f"[{o.kind}] {o.name}  (type {o.object_type:#x})")
+        if o.form:
+            lines.append("    form layout:")
+            lines += ["        " + ln for ln in _tree_lines(o.form.root, 0)]
         for c in o.controls:
             lines.append(f"    control {c.name}  events={c.event_count} handlers={len(c.handlers)}")
             for h in c.handlers:
-                lines.append(f"        event #{h.index:<3} -> {h.address:#010x}")
+                tgt = f" -> method #{h.method_index}" if h.method_index is not None else (
+                    f" -> {h.target:#010x}" if h.target else "")
+                lines.append(f"        event #{h.index:<3} stub {h.address:#010x} ({h.stub_kind}){tgt}")
         for m in o.methods:
             label = m.name or f"<method {m.index}>"
             addr = f"{m.address:#010x}" if m.address else "-"

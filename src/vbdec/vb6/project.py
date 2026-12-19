@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..binstruct import StructError
+from .forms import FormData, FormError, read_form
 from ..pe import PEError, PEImage
 from .structures import (
     EXTERNAL_TYPE_COM,
@@ -25,6 +26,8 @@ from .structures import (
 
 RUNTIME_DLLS = ("msvbvm60.dll", "msvbvm50.dll")
 EVENT_TABLE_HEADER = 0x18  # null, lpControlInfo, lpObjectInfo, QueryInterface, AddRef, Release
+EVENT_TABLE_HEADER_COM = 0x28  # ...plus the four IDispatch slots
+CONTROL_TYPE_COM = 0x2E
 
 # Sanity limits so corrupt / hostile files can't make us loop forever.
 MAX_OBJECTS = 4096
@@ -47,7 +50,10 @@ class VBMethod:
 @dataclass
 class VBEventHandler:
     index: int
-    address: int
+    address: int  # address of the event stub
+    stub_kind: str = "unknown"  # "native", "pcode" or "unknown"
+    target: int = 0  # native: handler code; pcode: entry of ObjectInfo.lpMethods
+    method_index: int | None = None  # index into the object's method table, when known
 
 
 @dataclass
@@ -71,6 +77,7 @@ class VBObject:
     optional: OptionalObjectInfo | None
     methods: list[VBMethod] = field(default_factory=list)
     controls: list[VBControl] = field(default_factory=list)
+    form: FormData | None = None
 
 
 @dataclass
@@ -269,6 +276,7 @@ def _parse_object_body(project: VBProject, obj: VBObject) -> None:
         n_addr = min(obj.info.method_count, MAX_METHODS)
         addrs = [img.u32(obj.info.lp_methods + 4 * j) for j in range(n_addr)]
 
+    method_addrs = {a: j for j, a in enumerate(addrs) if a}
     for j in range(max(len(names), len(addrs))):
         obj.methods.append(
             VBMethod(
@@ -294,11 +302,33 @@ def _parse_object_body(project: VBProject, obj: VBObject) -> None:
                 info=cinfo,
             )
             if cinfo.lp_event_table and img.is_valid_va(cinfo.lp_event_table):
+                hdr = EVENT_TABLE_HEADER_COM if cinfo.control_type == CONTROL_TYPE_COM else EVENT_TABLE_HEADER
                 for e in range(min(cinfo.event_count, MAX_EVENTS)):
-                    addr = img.u32(cinfo.lp_event_table + EVENT_TABLE_HEADER + 4 * e)
+                    addr = img.u32(cinfo.lp_event_table + hdr + 4 * e)
                     if addr:
-                        ctl.handlers.append(VBEventHandler(index=e, address=addr))
+                        ctl.handlers.append(_decode_stub(img, e, addr, method_addrs))
             obj.controls.append(ctl)
+
+
+def _decode_stub(img: PEImage, index: int, stub: int, method_addrs: dict[int, int]) -> VBEventHandler:
+    """Decode an event stub.
+
+    native: ``81 6C 24 04 imm32 / E9 rel32`` (sub [esp+4], imm; jmp handler)
+    p-code: ``B8 imm32 / 66 3D 33 C0 / BA method / 68 engine / C3``
+    """
+    h = VBEventHandler(index=index, address=stub)
+    try:
+        code = img.read(stub, 17)
+    except PEError:
+        return h
+    if code[:4] == b"\x81\x6c\x24\x04" and code[8] == 0xE9:
+        h.stub_kind = "native"
+        h.target = (stub + 13 + int.from_bytes(code[9:13], "little", signed=True)) & 0xFFFFFFFF
+    elif code[0] == 0xB8 and code[5:9] == b"\x66\x3d\x33\xc0" and code[9] == 0xBA:
+        h.stub_kind = "pcode"
+        h.target = int.from_bytes(code[10:14], "little")
+        h.method_index = method_addrs.get(h.target)
+    return h
 
 
 def _parse_gui_table(project: VBProject) -> None:
@@ -313,7 +343,31 @@ def _parse_gui_table(project: VBProject) -> None:
             project.warnings.append(f"GUI table entry #{i}: {exc}")
             break
         project.gui_table.append(entry)
+        _attach_form(project, i, entry)
         va += entry.struct_size or GuiTableEntry.size()
+
+
+def _attach_form(project: VBProject, i: int, entry: GuiTableEntry) -> None:
+    if not entry.lp_form_data:
+        return
+    try:
+        form = read_form(project.image, entry.lp_form_data)
+    except (FormError, PEError, StructError) as exc:
+        project.warnings.append(f"form #{i}: {exc}")
+        return
+    # GuiTable.object_id is the index of the form's object; fall back to the name.
+    target = None
+    if entry.object_id < len(project.objects):
+        cand = project.objects[entry.object_id]
+        if cand.name == form.root.name or cand.kind != "Module":
+            target = cand
+    if target is None or target.name != form.root.name:
+        target = next((o for o in project.objects if o.name == form.root.name), target)
+    if target is None:
+        project.warnings.append(f"form #{i} ({form.root.name}): no matching object")
+        return
+    target.form = form
+    project.warnings += [f"{target.name}: {w}" for w in form.warnings]
 
 
 def _parse_externals(project: VBProject) -> None:

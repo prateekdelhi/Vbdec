@@ -23,7 +23,9 @@ def _guid(n: int) -> bytes:
 @dataclass
 class ControlSpec:
     name: str
-    events: list[int]  # handler address per event slot (0 = none)
+    # per event slot: None = no handler, int = index of the handling method
+    events: list[int | None]
+    stub: str = "pcode"  # "pcode" or "native"
 
 
 @dataclass
@@ -32,6 +34,27 @@ class ObjectSpec:
     object_type: int
     method_names: list[str | None] = field(default_factory=list)
     controls: list[ControlSpec] = field(default_factory=list)
+    form_stream: bytes | None = None  # control stream for a form (see block())
+
+
+def block(name: str, ctype: int, props: bytes = b"", array_index: int | None = None,
+          prog_id: str | None = None, cid: int = 0) -> bytes:
+    """One control block of a form stream, without its trailing separator."""
+    n = name.encode("latin-1")
+    if array_index is None:
+        head = bytes([0, 0, cid]) + struct.pack("<H", len(n)) + n
+    else:
+        head = bytes([0, 0x80, 0x12]) + struct.pack("<H", array_index) + struct.pack("<H", len(n)) + n
+    body = head + bytes([0, ctype])
+    if prog_id is not None:
+        body += vbstr(prog_id)
+    body += props
+    return struct.pack("<H", (len(body) + 2) & 0xFFFF) + body  # low 16 bits only, as VB does
+
+
+def vbstr(s: str) -> bytes:
+    b = s.encode("latin-1")
+    return struct.pack("<H", len(b)) + b + b"\0"
 
 
 class Section:
@@ -98,6 +121,7 @@ def build_vb6_exe(
         method_addrs = [s.alloc(b"\xcc" * 0x10, 16) for _ in spec.method_names]
         methods_va = s.alloc(struct.pack(f"<{len(method_addrs)}I", *method_addrs)) if method_addrs else 0
 
+        stub_engine = 0x401000
         has_opt = bool(spec.object_type & 0x02)
         info_va = s.alloc(b"\0" * (obj_info_size + (opt_size if has_opt else 0)))
         s.patch(
@@ -112,14 +136,29 @@ def build_vb6_exe(
             ctl_array = s.alloc(b"\0" * (ctl_size * len(spec.controls)))
             for k, c in enumerate(spec.controls):
                 cname = s.cstr(c.name)
+                slots = []
+                for ev in c.events:
+                    if ev is None:
+                        slots.append(0)
+                        continue
+                    target = method_addrs[ev]
+                    if c.stub == "native":
+                        at = s.alloc(b"\0" * 13, 1)
+                        rel = target - (at + 13)
+                        s.patch(at, b"\x81\x6c\x24\x04" + struct.pack("<I", 0x3F) + b"\xe9" + struct.pack("<i", rel))
+                    else:
+                        at = s.alloc(b"\xb8" + struct.pack("<I", 0x3F) + b"\x66\x3d\x33\xc0\xba"
+                                     + struct.pack("<I", target) + b"\x68" + struct.pack("<I", stub_engine)
+                                     + b"\xc3", 1)
+                    slots.append(at)
                 ev_table = s.alloc(
                     struct.pack("<6I", 0, ctl_array + k * ctl_size, info_va, 0, 0, 0)
-                    + struct.pack(f"<{len(c.events)}I", *c.events)
+                    + struct.pack(f"<{len(slots)}I", *slots)
                 )
                 guid_va = s.alloc(_guid(k))
                 s.patch(
                     ctl_array + k * ctl_size,
-                    struct.pack("<HHIIIIIIIII", 0x30, len(c.events), 0, guid_va, k, 0, 0,
+                    struct.pack("<HHHHIHHHHIIIII", 0x40, len(slots), 0x40, 0, guid_va, k, 0, 0, 0, 0,
                                 ev_table, 0, cname, k),
                 )
             opt = struct.pack(
@@ -145,6 +184,17 @@ def build_vb6_exe(
             entries.append(struct.pack("<II", 7, data))
         ext_table = s.alloc(b"".join(entries))
 
+    gui_entries = []
+    for i, spec in enumerate(objects):
+        if spec.form_stream is None:
+            continue
+        goi = (struct.pack("<IB", 0x0031CCFF, 0) + _guid(i) + _guid(50 + i) + _guid(70 + i)
+               + b"\0" * 36 + struct.pack("<I", len(spec.form_stream)))
+        form_va = s.alloc(goi + spec.form_stream)
+        gui_entries.append(struct.pack("<I", 0x50) + _guid(i) + b"\0" * 16
+                           + struct.pack("<III", i, 0, 0) + _guid(i) + struct.pack("<IIII", 0, 0, form_va, 0))
+    gui_table = s.alloc(b"".join(gui_entries)) if gui_entries else 0
+
     proj_name_va = s.cstr(project_name)
     s.patch(
         object_table,
@@ -165,14 +215,14 @@ def build_vb6_exe(
     strings = {}
     for key, val in (("desc", description), ("exe", exe_name), ("help", ""), ("name", project_name)):
         strings[key] = (s.cstr(val) - hdr) if val else 0
-    form_count = sum(1 for o in objects if o.object_type & 0x80)
+    form_count = len(gui_entries)
     s.patch(
         hdr,
         b"VB5!" + struct.pack("<H", 0x2F) + b"*\0".ljust(14, b"\0") + b"~\0".ljust(14, b"\0")
         + struct.pack("<HII", 0x2E, 0x409, 0)
         + struct.pack("<IIIIII", 0, project_info, 0, 0, 0, 1)
         + struct.pack("<HHI", form_count, 0, 1)
-        + struct.pack("<III", 0, 0, 0)
+        + struct.pack("<III", gui_table, 0, 0)
         + struct.pack("<IIII", strings["desc"], strings["exe"], strings["help"], strings["name"]),
     )
     if entry_stub:

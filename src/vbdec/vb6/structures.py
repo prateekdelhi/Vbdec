@@ -145,13 +145,16 @@ class OptionalObjectInfo(BinStruct):
 
 class ControlInfo(BinStruct):
     FIELDS = [
-        ("control_type", "u16"),
+        ("control_type", "u16"),  # 0x40 intrinsic sink, 0x2E COM (IDispatch) sink
         ("event_count", "u16"),
-        ("off_events", "u32"),
+        ("flag_index_ref", "u16"),
+        ("off_events", "u16"),
         ("lp_guid", "u32"),
-        ("index", "u32"),
+        ("index", "u16"),
+        ("unknown1", "u16"),
+        ("unnamed_events", "u16"),
+        ("flags", "u16"),
         ("null1", "u32"),
-        ("null2", "u32"),
         ("lp_event_table", "u32"),
         ("lp_ide_data", "u32"),
         ("lp_name", "u32"),
@@ -190,24 +193,19 @@ class ExternalDeclare(BinStruct):
 
 # ---- object type flags ----------------------------------------------------
 OBJ_HAS_OPTIONAL_INFO = 0x02
-OBJ_HAS_DESIGNER = 0x80  # form / user control / designer with GUI data
+OBJ_HAS_DESIGNER = 0x80  # form
 
 EXTERNAL_TYPE_DECLARE = 7
 EXTERNAL_TYPE_COM = 6
 
-# Common observed values of PublicObjectDescriptor.object_type
+# Observed values of PublicObjectDescriptor.object_type
 KNOWN_OBJECT_TYPES = {
-    0x18001: "Module",
-    0x18003: "Module",
-    0x18083: "Form",
-    0x1D8083: "Form",
-    0x1DA083: "Form",
-    0x1DA003: "Class",
-    0x1D8003: "Class",
-    0x118003: "Class",
-    0x1DA183: "UserControl",
-    0x1DA803: "PropertyPage",
-    0x1DA883: "PropertyPage",
+    **dict.fromkeys((0x18083, 0x180A3, 0x180C3), "Form"),
+    **dict.fromkeys((0x18001, 0x18021, 0x18041, 0x18061), "Module"),
+    **dict.fromkeys((0x18023, 0x18803, 0x118003, 0x118803, 0x138003), "Class"),
+    **dict.fromkeys((0x1DA003, 0x1DA023, 0x1DA803), "UserControl"),
+    0x158003: "PropertyPage",
+    0x158803: "UserDocument",
 }
 
 
@@ -216,8 +214,25 @@ def classify_object(object_type: int) -> str:
         return KNOWN_OBJECT_TYPES[object_type]
     if not object_type & OBJ_HAS_OPTIONAL_INFO:
         return "Module"
+    if object_type & 0x080000:
+        return "UserControl"
     if object_type & OBJ_HAS_DESIGNER:
-        if object_type & 0x100:
-            return "UserControl"
         return "Form"
     return "Class"
+
+
+class GuiObjectInfo(BinStruct):
+    """Header in front of a form's control stream (at GuiTableEntry.lp_form_data).
+
+    Note the single byte at 0x04: every later field sits at an odd offset.
+    """
+
+    FIELDS = [
+        ("unknown1", "u32"),
+        ("unknown2", "u8"),
+        ("guid_object_gui", "guid"),
+        ("uuid_unknown", "guid"),
+        ("guid_events_iid", "guid"),
+        ("unknown3", "bytes:36"),
+        ("properties_length", "u32"),
+    ]

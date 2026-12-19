@@ -5,10 +5,12 @@ import sys
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QFont, QKeySequence
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QGraphicsScene,
+    QGraphicsView,
     QHeaderView,
     QMainWindow,
     QMessageBox,
@@ -21,9 +23,15 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
 )
 
+from ..export import export_project
 from ..pe import PEError
 from ..report import format_text
-from ..vb6.project import NotVBError, VBProject, open_file
+from ..vb6.forms import FormControl
+from ..vb6.frm import write_frm
+from ..vb6.project import NotVBError, VBObject, VBProject, open_file
+
+TWIPS_PER_PIXEL = 15
+CONTAINERS = {"VB.Form", "VB.MDIForm", "VB.Frame", "VB.PictureBox", "VB.UserControl"}
 
 ROLE = Qt.ItemDataRole.UserRole
 KIND_ORDER = ["Form", "UserControl", "PropertyPage", "Module", "Class"]
@@ -67,8 +75,15 @@ class MainWindow(QMainWindow):
         mono.setStyleHint(QFont.StyleHint.Monospace)
         self.summary.setFont(mono)
 
+        self.frm_view = QPlainTextEdit(readOnly=True)
+        self.frm_view.setFont(mono)
+        self.scene = QGraphicsScene()
+        self.layout_view = QGraphicsView(self.scene)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(self.fields, "Details")
+        self.tabs.addTab(self.layout_view, "Form layout")
+        self.tabs.addTab(self.frm_view, "Form source")
         self.tabs.addTab(self.summary, "Summary")
 
         split = QSplitter()
@@ -81,8 +96,11 @@ class MainWindow(QMainWindow):
         open_act.triggered.connect(self._open_dialog)
         quit_act = QAction("E&xit", self, shortcut=QKeySequence.StandardKey.Quit)
         quit_act.triggered.connect(self.close)
+        export_act = QAction("&Export project…", self, shortcut=QKeySequence("Ctrl+E"))
+        export_act.triggered.connect(self._export_dialog)
         menu = self.menuBar().addMenu("&File")
         menu.addAction(open_act)
+        menu.addAction(export_act)
         menu.addSeparator()
         menu.addAction(quit_act)
         self.statusBar().showMessage("Open a VB5/VB6 EXE, DLL or OCX (Ctrl+O)")
@@ -94,6 +112,19 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.load(path)
+
+    def _export_dialog(self) -> None:
+        if not self.project:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Export project to folder")
+        if not folder:
+            return
+        try:
+            files = export_project(self.project, folder)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        self.statusBar().showMessage(f"Exported {len(files)} files to {folder}")
 
     def load(self, path: str) -> None:
         try:
@@ -130,6 +161,8 @@ class MainWindow(QMainWindow):
                 oi = QTreeWidgetItem([o.name, f"{o.descriptor.address:#010x}"])
                 oi.setData(0, ROLE, ("object", o))
                 folder.addChild(oi)
+                if o.form:
+                    oi.addChild(self._form_item(o, o.form.root))
                 if o.controls:
                     ctl_root = QTreeWidgetItem(["Controls", ""])
                     oi.addChild(ctl_root)
@@ -156,6 +189,45 @@ class MainWindow(QMainWindow):
         for f in folders.values():
             f.setExpanded(True)
         self.tree.setCurrentItem(root)
+
+    def _form_item(self, obj: VBObject, ctl: FormControl) -> QTreeWidgetItem:
+        label = f"{ctl.name}({ctl.array_index})" if ctl.array_index is not None else ctl.name
+        item = QTreeWidgetItem([f"{label} : {ctl.type_name}", f"{ctl.offset:#010x}"])
+        item.setData(0, ROLE, ("formctl", (obj, ctl)))
+        for c in ctl.children:
+            item.addChild(self._form_item(obj, c))
+        return item
+
+    # ---- form preview -----------------------------------------------------
+    def _show_form(self, obj: VBObject | None, selected: FormControl | None = None) -> None:
+        self.scene.clear()
+        if not obj or not obj.form:
+            self.frm_view.setPlainText("")
+            return
+        text, _ = write_frm(obj.name, obj.form)
+        self.frm_view.setPlainText(text.replace("\r\n", "\n"))
+        root = obj.form.root
+        w = (root.prop("ClientWidth") or 4800) / TWIPS_PER_PIXEL
+        h = (root.prop("ClientHeight") or 3600) / TWIPS_PER_PIXEL
+        self.scene.addRect(0, 0, w, h, QPen(QColor("#555")), QBrush(QColor("#ece9d8")))
+        title = self.scene.addText(root.name)
+        title.setPos(2, -22)
+        self._draw_children(root, 0, 0, selected)
+
+    def _draw_children(self, parent: FormControl, ox: float, oy: float, selected) -> None:
+        for c in parent.children:
+            if c.is_menu or c.prop("Width") is None:
+                continue
+            x = ox + (c.prop("Left") or 0) / TWIPS_PER_PIXEL
+            y = oy + (c.prop("Top") or 0) / TWIPS_PER_PIXEL
+            cw = c.prop("Width") / TWIPS_PER_PIXEL
+            ch = (c.prop("Height") or 0) / TWIPS_PER_PIXEL
+            pen = QPen(QColor("#d00" if c is selected else "#335"), 2 if c is selected else 1)
+            self.scene.addRect(x, y, cw, ch, pen, QBrush(QColor(255, 255, 255, 160)))
+            label = self.scene.addText(c.name)
+            label.setPos(x + 1, y + 1)
+            if c.type_name in CONTAINERS:
+                self._draw_children(c, x, y, selected)
 
     # ---- details ----------------------------------------------------------
     def _on_select(self, item: QTreeWidgetItem | None, _prev: Any = None) -> None:
@@ -185,6 +257,17 @@ class MainWindow(QMainWindow):
                     rows += [(f"ControlInfo.{k}", v) for k, v in obj.info.as_dict().items()]
             elif kind in ("method", "handler"):
                 rows += [(k, v) for k, v in vars(obj).items()]
+            elif kind == "formctl":
+                owner, ctl = obj
+                rows += [("Name", ctl.name), ("Type", ctl.type_name), ("Block", ctl.offset),
+                         ("Index", ctl.array_index)]
+                rows += [(p.name, p.value if p.frx is None else f".frx @ {p.frx.offset:#06x}")
+                         for p in ctl.properties]
+                if ctl.unparsed:
+                    rows.append(("<undecoded>", ctl.unparsed))
+                self._show_form(owner, ctl)
+            if kind == "object":
+                self._show_form(obj)
         self.fields.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.fields.setItem(r, 0, QTableWidgetItem(k))

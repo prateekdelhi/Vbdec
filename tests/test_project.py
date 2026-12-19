@@ -9,7 +9,8 @@ from vbdec.vb6.project import NotVBError, find_vb_header, load_project
 
 FORM = 0x18083
 MODULE = 0x18001
-CLASS = 0x1DA003
+CLASS = 0x118003
+USERCONTROL = 0x1DA003
 
 
 def sample(**kw) -> bytes:
@@ -19,8 +20,8 @@ def sample(**kw) -> bytes:
             FORM,
             method_names=[None, "DoWork"],
             controls=[
-                ControlSpec("Command1", [0, 0x401234, 0]),
-                ControlSpec("Text1", [0, 0, 0, 0]),
+                ControlSpec("Command1", [None, 1, None]),
+                ControlSpec("Text1", [None, 0, None, None], stub="native"),
             ],
         ),
         ObjectSpec("Module1", MODULE, method_names=["Main", "Helper"]),
@@ -70,8 +71,11 @@ def test_objects_methods_and_controls():
     assert [c.name for c in form.controls] == ["Command1", "Text1"]
     cmd = form.controls[0]
     assert cmd.event_count == 3
-    assert [(h.index, h.address) for h in cmd.handlers] == [(1, 0x401234)]
-    assert form.controls[1].handlers == []
+    (h,) = cmd.handlers
+    assert (h.index, h.stub_kind, h.method_index) == (1, "pcode", 1)
+    assert h.target == form.methods[1].address
+    (n,) = form.controls[1].handlers
+    assert (n.index, n.stub_kind, n.target) == (1, "native", form.methods[0].address)
     assert [m.name for m in p.objects[1].methods] == ["Main", "Helper"]
     assert p.objects[1].controls == []
 
@@ -113,3 +117,12 @@ def test_cli_error_exit(tmp_path, capsys):
     f.write_bytes(b"not a pe")
     assert main(["info", str(f)]) == 1
     assert "error" in capsys.readouterr().err
+
+
+def test_object_kinds():
+    from vbdec.vb6.structures import classify_object
+
+    assert classify_object(USERCONTROL) == "UserControl"
+    assert classify_object(0x158003) == "PropertyPage"
+    assert classify_object(0x18061) == "Module"
+    assert classify_object(0x180C3) == "Form"
