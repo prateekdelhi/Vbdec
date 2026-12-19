@@ -33,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
     dec.add_argument("--project", help="a .vbdproj project file: show its renames and comments")
+    det = sub.add_parser("detect", help="tell whether a program is packed or protected, and what compiled it")
+    det.add_argument("file")
     rs = sub.add_parser("resources", help="list the program's resources, or save them to a folder")
     rs.add_argument("file")
     rs.add_argument("-o", "--out", help="save every resource (icons as .ico, bitmaps as .bmp, ...) here")
@@ -85,9 +87,15 @@ def main(argv: list[str] | None = None) -> int:
         if not ws.matches(args.file):
             print(f"warning: {args.file} is not the program this project was made for "
                   "(its SHA-256 differs); renames may not fit", file=sys.stderr)
+    if args.cmd == "detect":
+        return _detect(args.file)
     try:
         project = open_file(args.file)
-    except (OSError, PEError, NotVBError) as exc:
+    except NotVBError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        _explain_not_vb(args.file)
+        return 1
+    except (OSError, PEError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.cmd == "export":
@@ -118,10 +126,18 @@ def main(argv: list[str] | None = None) -> int:
         return _xrefs(project, args.name, args.kind, args.from_proc)
     if args.cmd == "search":
         return _search(project, args)
+    from .packers import detect
+
+    report = detect(project.image, project)
     if args.json:
-        print(json.dumps(project_to_dict(project), indent=2))
+        d = project_to_dict(project)
+        d["protection"] = {"verdict": report.verdict, "packers": report.packers, "compiler": report.compiler,
+                           "entropy": report.entropy, "overlay": report.overlay,
+                           "findings": [f.what for f in report.findings]}
+        print(json.dumps(d, indent=2))
     else:
         print(format_text(project))
+        print("\nProtection\n" + report.text())
     return 0
 
 
@@ -316,3 +332,34 @@ def _resources(project, out: str | None) -> int:
     if not items:
         print("no resources")
     return 0
+
+
+def _detect(path: str) -> int:
+    from .packers import detect
+
+    try:
+        from .pe import PEImage
+
+        img = PEImage.from_file(path)
+    except (OSError, PEError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    project = None
+    try:
+        project = open_file(path)
+    except (NotVBError, PEError):
+        pass
+    print(detect(img, project).text())
+    return 0
+
+
+def _explain_not_vb(path: str) -> None:
+    """Why a file has no VB header: packed, or made by another compiler."""
+    from .packers import detect_file
+
+    try:
+        report = detect_file(path)
+    except (OSError, PEError):
+        return
+    if report.packed or report.compiler:
+        print(report.text(), file=sys.stderr)

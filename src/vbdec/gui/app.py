@@ -427,7 +427,10 @@ class MainWindow(QMainWindow):
                 self.typelib_path = ws.typelib
         try:
             self.project = open_file(path)
-        except (OSError, PEError, NotVBError) as exc:
+        except NotVBError as exc:
+            self._not_vb(path, exc)
+            return
+        except (OSError, PEError) as exc:
             QMessageBox.critical(self, "Cannot open file", str(exc))
             return
         p = self.project
@@ -438,7 +441,14 @@ class MainWindow(QMainWindow):
             f"{p.vb_version} · {p.code_type} · {len(p.objects)} objects · {len(self.procs)} procedures"
             + (f" · {len(p.warnings)} warnings" if p.warnings else "")
         )
-        self.summary.setPlainText(format_text(p))
+        from ..packers import detect
+
+        try:
+            self.protection = detect(p.image, p)
+            protection = "\n\nProtection\n" + self.protection.text()
+        except Exception as exc:  # detection is extra information
+            self.protection, protection = None, f"\n\nProtection: not checked ({exc})"
+        self.summary.setPlainText(format_text(p) + protection)
         self._asm_lines.clear()
         self._make_resolver()
         self._make_sources()
@@ -762,6 +772,32 @@ class MainWindow(QMainWindow):
         self.fields.resizeColumnToContents(0)
         self.patch.decorate_details(*(obj if kind == "formctl" else (None, None)))
 
+
+    def _not_vb(self, path: str, exc: Exception) -> None:
+        """A file without a VB header: say whether it is packed, and offer to unpack UPX."""
+        from ..packers import detect_file, unpack_upx, unpacked_name, upx_path
+
+        try:
+            report = detect_file(path)
+        except (OSError, PEError):
+            QMessageBox.critical(self, "Cannot open file", str(exc))
+            return
+        text = f"{exc}\n\n{report.text()}"
+        if "UPX" in report.packers and upx_path():
+            out = unpacked_name(path)
+            ans = QMessageBox.question(
+                self, "Packed program",
+                f"{text}\n\nUnpack a copy with UPX to {os.path.basename(out)} and open it? "
+                "The original file is not changed and the program is not run.")
+            if ans == QMessageBox.StandardButton.Yes:
+                try:
+                    unpack_upx(path, out)
+                except RuntimeError as err:
+                    QMessageBox.critical(self, "UPX could not unpack it", str(err))
+                    return
+                self.load(out)
+            return
+        QMessageBox.warning(self, "Not a VB5/VB6 program" if not report.packed else "Packed program", text)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt name)
         if self.project is not None and not self.project_ctl.maybe_save():
