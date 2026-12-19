@@ -181,11 +181,14 @@ class ProcInfo:
     body: list = field(default_factory=list)  # (code, comment) lines
     header_comment: str | None = None
     static: bool = False
+    entry: bool = False  # a module's Sub Main
 
     @property
     def cs_name(self) -> str:
         if self.kind.startswith("Property"):
             return ("get_" if self.kind.endswith("Get") else "set_") + self.name
+        if self.entry:
+            return "SubMain"  # Program.Main is the C# entry point and calls it
         return self.name
 
 
@@ -399,7 +402,8 @@ class ModuleConverter:
                     if rarray:
                         ret += "[]"
                 proc = ProcInfo(pname, kind, (access or "Public").lower(), parse_params(params), ret,
-                                header_comment=comment, static=bool(static))
+                                header_comment=comment, static=bool(static),
+                                entry=self.kind == "Module" and pname.lower() == "main")
                 proc.leading = [c for c in pending_comments]
                 pending_comments = []
                 while i < len(lines) and not _END_PROC_RE.match(lines[i][0]):
@@ -1293,6 +1297,11 @@ class ModuleConverter:
         if first == "redim":
             return self._redim(stmt, comment)
         if first == "raiseevent":
+            event = re.match(r"\s*(\w+)", stmt.split(None, 1)[1]).group(1)
+            if self.lookup(event) is None:  # an event the module does not declare
+                self.todo += 1
+                self._emit(f"// TODO: {stmt}", comment)
+                return
             e = self.ex(parse_expression(stmt.split(None, 1)[1]))
             self._simple(f"{e.text.replace('(', '?.Invoke(', 1) if '(' in e.text else e.text + '?.Invoke()'};", comment)
             return
@@ -1306,6 +1315,15 @@ class ModuleConverter:
                 return
             self.todo += 1
             self._emit(f"// TODO: {stmt}", comment)
+            return
+        m = re.match(r"(?i)^(?:([\w.()]+)\.)?Move\s+(.+)$", stmt)
+        if m:
+            target = self.ex(parse_expression(m.group(1))).at(P_ATOM) if m.group(1) else "this"
+            args = Parser(tokenize(m.group(2))).args(None)
+            for prop, a in zip(("Left", "Top", "Width", "Height"), args):
+                if a is not None:
+                    self._simple(f"{target}.{prop} = (int)({self.ex(a).text}) / 15;", comment)
+                    comment = None
             return
         self._assign_or_call(stmt, comment)
 

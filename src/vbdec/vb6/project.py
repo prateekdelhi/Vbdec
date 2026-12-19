@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..binstruct import StructError
-from .forms import FormData, FormError, read_form
 from ..pe import PEError, PEImage
+from .forms import FormData, FormError, read_form
 from .structures import (
     EXTERNAL_TYPE_COM,
     EXTERNAL_TYPE_DECLARE,
@@ -78,7 +78,7 @@ class VBObject:
     methods: list[VBMethod] = field(default_factory=list)
     controls: list[VBControl] = field(default_factory=list)
     form: FormData | None = None
-    public_vars: list["VBPublicVar"] = field(default_factory=list)
+    public_vars: list[VBPublicVar] = field(default_factory=list)
 
 
 @dataclass

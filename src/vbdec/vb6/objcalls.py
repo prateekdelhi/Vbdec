@@ -65,7 +65,7 @@ class ObjRef:
     name: str = ""  # display name: "Me", "chkAutomatic", "Clipboard"
     iface: str = ""  # interface for member lookup: "CheckBox", "Form", "Global"
     value: int = 0  # imm value / slot offset
-    inner: "ObjRef | None" = None  # for vt: the object
+    inner: ObjRef | None = None  # for vt: the object
     owner: str = ""  # the program's own object (form/class) whose vtable layout applies
 
 
@@ -101,11 +101,11 @@ class _State:
     slots: dict[int, ObjRef] = field(default_factory=dict)
     stack: list = field(default_factory=list)
 
-    def copy(self) -> "_State":
+    def copy(self) -> _State:
         return _State(dict(self.regs), dict(self.slots), list(self.stack))
 
     @staticmethod
-    def meet(states: list["_State"]) -> "_State":
+    def meet(states: list[_State]) -> _State:
         """Keep only what every incoming path agrees on."""
         if not states:
             return _State()
@@ -148,6 +148,7 @@ class ObjectCallResolver:
         for obj in project.objects:
             self.layouts[id(obj)] = self._layout(obj, procs)
         self.by_name = {lay.obj.name.lower(): lay for lay in self.layouts.values()}
+        self.iid_objects: dict[str, str] = self._default_iids()
         self.gvars: dict[int, ObjRef] = self._scan_new2()
         from ..disasm import Disassembler
 
@@ -166,6 +167,22 @@ class ObjectCallResolver:
                     out[imp.address] = name
         return out
 
+    def _default_iids(self) -> dict[str, str]:
+        """The default interface IID of each class / form (OptionalObjectInfo +0x1C) -> object name."""
+        out: dict[str, str] = {}
+        for obj in self.project.objects:
+            opt = obj.optional
+            if opt is None or not opt.lp_object_guid2:
+                continue
+            try:
+                ptr = self.img.u32(opt.lp_object_guid2)
+            except PEError:
+                continue
+            guid = _guid(self.img, ptr) if ptr else None
+            if guid:
+                out.setdefault(guid, obj.name)
+        return out
+
     def _layout(self, obj: VBObject, procs: list[Procedure]) -> ObjectLayout:
         kind = "Form" if obj.form is not None else obj.kind
         lay = ObjectLayout(obj, kind, base_iface="Form" if kind == "Form" else "")
@@ -173,13 +190,24 @@ class ObjectCallResolver:
         if obj.form is not None:
             for c in obj.form.root.walk():
                 types[c.name.lower()] = c.type_name.split(".")[-1]
+        used: set[int] = set()
         for c in obj.controls:
             ctype = types.get(c.name.lower(), "")
             if c.info.index != 0xFFFF:
                 lay.controls[FORM_VTABLE_SIZE + 4 * c.info.index] = (c.name, ctype)
+                used.add(c.info.index)
             guid = _guid(self.img, c.info.lp_guid) if c.info.lp_guid else None
             if guid and ctype:
                 self.iid_types.setdefault(_iid_minus_one(guid), ctype)
+        if obj.form is not None and used:
+            # windowless controls (Line, Shape) have no ControlInfo: they take the free
+            # accessor slots, in the order the form lists them
+            known = {c.name.lower() for c in obj.controls}
+            missing = [c for c in list(obj.form.root.walk())[1:] if c.name.lower() not in known
+                       and c.array_index is None]
+            free = [i for i in range(1, max(used) + len(missing) + 1) if i not in used]
+            for c, i in zip(missing, free):
+                lay.controls[FORM_VTABLE_SIZE + 4 * i] = (c.name, c.type_name.split(".")[-1])
         links = method_links(self.img, obj) if self.project.is_native else []
         skip = max(len(links) - len(obj.methods), 0)
         lay.method_base = self._method_base(obj, kind, skip)
@@ -187,9 +215,18 @@ class ObjectCallResolver:
         for i in range(skip):  # public variables: a get/let pair each
             lay.variables[lay.method_base + 4 * i] = (names.get(i // 2, f"Var{i // 2 + 1}"),
                                                       "get" if i % 2 == 0 else "let")
-        for pr in procs:
-            if pr.obj is obj and pr.method_index is not None:
-                lay.methods[lay.method_base + 4 * pr.method_index] = pr
+        mine = [pr for pr in procs if pr.obj is obj and pr.method_index is not None]
+        if not self.project.is_native:
+            # P-Code: the public procedures come first in the vtable, then the others
+            # (private ones, interface implementations, events), each group in method order.
+            public = [pr for pr in mine if not pr.name.startswith("Proc_") and not pr.is_event]
+            rest = [pr for pr in mine if pr not in public]
+            for slot, pr in enumerate(sorted(public, key=lambda p: p.method_index) +
+                                      sorted(rest, key=lambda p: p.method_index)):
+                lay.methods[lay.method_base + 4 * slot] = pr
+            return lay
+        for pr in mine:
+            lay.methods[lay.method_base + 4 * pr.method_index] = pr
         return lay
 
     def _method_base(self, obj: VBObject, kind: str, skip: int) -> int:

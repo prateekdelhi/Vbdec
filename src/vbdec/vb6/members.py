@@ -27,7 +27,7 @@ class MemberTables:
     source: str = "built-in"
 
     @classmethod
-    def builtin(cls) -> "MemberTables":
+    def builtin(cls) -> MemberTables:
         from .members_data import BOOLEAN_PROPS, COMMON, IIDS, MEMBERS, OBJECT_RETURNS
 
         return cls(
@@ -39,7 +39,7 @@ class MemberTables:
         )
 
     @classmethod
-    def with_typelib(cls, path: str) -> "MemberTables":
+    def with_typelib(cls, path: str) -> MemberTables:
         tables = cls.builtin()
         tables.add_typelib(path)
         return tables

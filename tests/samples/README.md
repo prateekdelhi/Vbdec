@@ -9,3 +9,11 @@ code builds and the original `.frm`/`.frx` sources come from the test corpus of
 compares the recovered forms against.
 
 The EXEs are only parsed by the tests, never run.
+
+## P-Code samples (`pcode/`)
+
+`controls`, `flow`, `calls` and `hello` are P-Code test programs with their
+original `.bas`/`.cls`/`.frm` sources, taken from the test fixtures of
+[visualbasic-rs](https://github.com/BinFlip/visualbasic-rs), Copyright
+ATRAPS LLC, Apache License 2.0 (`pcode/LICENSE`, `pcode/NOTICE`). They are
+parsed only, never run.

@@ -1,8 +1,7 @@
 """Source view of procedures and whole objects.
 
-Native procedures are decompiled to Visual Basic (``vbdec.native``). P-Code
-bodies are not decompiled yet: their view shows the declaration and where the
-code lives.
+Native procedures are decompiled to Visual Basic by ``vbdec.native``, P-Code
+procedures by ``vbdec.pcode``.
 """
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ import re
 from .procedures import Procedure
 
 
-def procedure_source(proc: Procedure, builder: "SourceBuilder | None" = None) -> str:
+def procedure_source(proc: Procedure, builder: SourceBuilder | None = None) -> str:
     if builder is not None:
         return builder.procedure(proc)
     return _placeholder(proc)
@@ -38,16 +37,23 @@ class SourceBuilder:
         self.project = project
         self.procs = procs
         self.native = None
+        self.pcode = None
         if project.is_native:
             from ..native.decompile import NativeDecompiler
 
             self.native = NativeDecompiler(project, procs, tables, resolver)
+        else:
+            from ..pcode.decompile import PCodeDecompiler
+
+            self.pcode = PCodeDecompiler(project, procs, tables, resolver)
         self._cache: dict[int, str] = {}
 
     def procedure(self, proc: Procedure) -> str:
         if proc.address not in self._cache:
             if proc.kind == "native" and self.native is not None:
                 text = self.native.decompile(proc)
+            elif proc.kind == "pcode" and self.pcode is not None:
+                text = self.pcode.decompile(proc)
             else:
                 text = _placeholder(proc)
             self._cache[proc.address] = text

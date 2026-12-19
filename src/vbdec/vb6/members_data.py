@@ -17,6 +17,12 @@ IIDS: dict[str, str] = {
     "33AD4F49-6699-11CF-B70C-00AA0060D393": "Clipboard",
     "33AD4F79-6699-11CF-B70C-00AA0060D393": "App",
     "A4C466B8-499F-101B-BB78-00AA00383CBB": "ErrObject",
+    "A4C46780-499F-101B-BB78-00AA00383CBB": "Collection",
+}
+
+# Classes created with New: CLSID -> name.
+CLSIDS: dict[str, str] = {
+    "A4C4671C-499F-101B-BB78-00AA00383CBB": "Collection",
 }
 
 # IUnknown + IDispatch, shared by every interface.
@@ -44,10 +50,25 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
         0x1BC: ("Visible", "let"),
         0x1C0: ("Tag", "get"),
         0x1C4: ("Tag", "let"),
+        0x80: ("Width", "get"),
+        0x84: ("Width", "let"),
+        0x2A4: ("Move", "method"),
+        0x2B0: ("Show", "method"),
     },
     "Label": {
         0x50: ("Caption", "get"),
         0x54: ("Caption", "let"),
+        0x80: ("Width", "get"),
+    },
+    "CommandButton": {
+        0x68: ("Left", "get"),
+        0x6C: ("Left", "let"),
+        0x88: ("Enabled", "get"),
+        0x8C: ("Enabled", "let"),
+    },
+    "Line": {
+        0x70: ("X2", "get"),
+        0x74: ("X2", "let"),
     },
     "CheckBox": {
         0x50: ("Caption", "get"),
@@ -60,6 +81,9 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
     "TextBox": {
         0xA0: ("Text", "get"),
         0xA4: ("Text", "let"),
+        0x114: ("SelStart", "let"),
+        0x11C: ("SelLength", "let"),
+        0x204: ("SetFocus", "method"),
     },
     "ComboBox": {
         0xA8: ("Text", "get"),
@@ -99,6 +123,12 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
     },
     # VBA's Err object (rtcErrObj). Number, Description and Clear were measured;
     # the rest follow the interface's member order.
+    "Collection": {
+        0x1C: ("Item", "method"),
+        0x20: ("Add", "method"),
+        0x24: ("Count", "get"),
+        0x28: ("Remove", "method"),
+    },
     "ErrObject": {
         0x1C: ("Number", "get"),
         0x20: ("Number", "let"),

@@ -33,8 +33,26 @@ from typing import Any
 
 from ..pe import PEError, PEImage
 from .formprops import (
-    BOOL, CLIENT, COLOR, CTYPE_EXTERNAL, CTYPE_MENU, FLAGS, FONT,
-    I16, I32, LIST, PICTURE, POS, PROPERTY_TABLE, SCALEMODE, SINGLE, SKIP1, STR, STR_COMBO_TEXT, U8, U16,
+    BOOL,
+    CLIENT,
+    COLOR,
+    CTYPE_EXTERNAL,
+    CTYPE_MENU,
+    FLAGS,
+    FONT,
+    I16,
+    I32,
+    LIST,
+    PICTURE,
+    POS,
+    PROPERTY_TABLE,
+    SCALEMODE,
+    SINGLE,
+    SKIP1,
+    STR,
+    STR_COMBO_TEXT,
+    U8,
+    U16,
     control_type_name,
 )
 from .structures import GuiObjectInfo
@@ -92,7 +110,7 @@ class FormControl:
     unparsed: bytes = b""  # property bytes after the first unknown opcode
     unparsed_opcode: int | None = None
     markers: set[str] = field(default_factory=set)  # e.g. "<submenu>"
-    children: list["FormControl"] = field(default_factory=list)
+    children: list[FormControl] = field(default_factory=list)
 
     @property
     def type_name(self) -> str:
@@ -325,7 +343,7 @@ def _sep_offset(data: bytes, start: int, length: int, stream_end: int) -> int:
         return p + 1 < len(data) and data[p] == SEP and 1 <= data[p + 1] <= 5
 
     # Length counts the block and its 0xFF, so the 0xFF sits at start + Length - 1.
-    cands = [start + length - 1 + k * 0x10000 for k in range(0, 256)]
+    cands = [start + length - 1 + k * 0x10000 for k in range(256)]
     cands = [p for p in cands if p < stream_end]
     if cands and ok(cands[0]):
         return cands[0]

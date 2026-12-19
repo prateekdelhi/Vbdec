@@ -22,11 +22,11 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("--csharp", action="store_true", help="write a C# WinForms project instead")
     conv = sub.add_parser("convert", help="translate a VB6 source file (.frm/.bas/.cls) to C#")
     conv.add_argument("file")
-    dis = sub.add_parser("disasm", help="print the annotated assembly of native procedures")
+    dis = sub.add_parser("disasm", help="print the annotated assembly (or P-Code) of procedures")
     dis.add_argument("file")
     dis.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dis.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
-    dec = sub.add_parser("decompile", help="print the reconstructed VB source of native procedures")
+    dec = sub.add_parser("decompile", help="print the reconstructed VB source of procedures")
     dec.add_argument("file")
     dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             for path in export_csharp(project, procs, args.out, sources):
                 print(path)
             return 0
-        for path in export_project(project, args.out, sources if project.is_native else None):
+        for path in export_project(project, args.out, sources):
             print(path)
         return 0
     if args.cmd == "disasm":
@@ -86,9 +86,6 @@ def _decompile(project, name: str, typelib: str | None) -> int:
     from .vb6.procedures import collect_procedures
     from .vb6.source import SourceBuilder
 
-    if not project.is_native:
-        print("error: P-Code bodies are not decompiled yet (native code only)", file=sys.stderr)
-        return 1
     tables = MemberTables.builtin()
     if typelib:
         tables.add_typelib(typelib)
@@ -119,8 +116,7 @@ def _disasm(project, name: str, typelib: str | None) -> int:
     from .vb6.procedures import collect_procedures
 
     if not project.is_native:
-        print("error: this program is compiled to P-Code, not native code", file=sys.stderr)
-        return 1
+        return _disasm_pcode(project, name)
     tables = MemberTables.builtin()
     if typelib:
         tables.add_typelib(typelib)
@@ -148,3 +144,31 @@ def _disasm(project, name: str, typelib: str | None) -> int:
         print(f"error: no procedure matches {name!r}", file=sys.stderr)
         return 1
     return 0
+
+
+def _disasm_pcode(project, name: str) -> int:
+    from .pcode.disasm import PCodeDisassembler, PCodeError
+    from .vb6.procedures import collect_procedures
+
+    procs = collect_procedures(project)
+    dis = PCodeDisassembler(project, procs)
+    shown = 0
+    for pr in procs:
+        if pr.kind != "pcode" or name.lower() not in pr.qualified_name.lower():
+            continue
+        print(f"\n; ---- {pr.qualified_name} (P-Code) ----")
+        try:
+            insns = dis.procedure(pr)
+        except PCodeError as exc:
+            print(f"; {exc}")
+            continue
+        for ins in insns:
+            if ins.label:
+                print(f"loc_{ins.offset:04X}:")
+            print(f"  {ins.address:08X}  {ins.offset:04X}  {ins.text()}")
+        shown += 1
+    if not shown:
+        print(f"error: no procedure matches {name!r}", file=sys.stderr)
+        return 1
+    return 0
+

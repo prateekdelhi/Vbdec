@@ -65,12 +65,19 @@ class ProjectConverter:
         conv.class_source()  # decides which event parameters are 'ref'
         return designer_source(obj.name, obj.form, conv, self.namespace)
 
+    @property
+    def entry_class(self) -> str:
+        """The C# class holding Main: Program, unless the VB project has a module of that name."""
+        names = {o.name.lower() for o in self.project.objects}
+        return "Program" if "program" not in names else "Startup"
+
     def program(self) -> str:
         startup = None
         if any(p.name.lower() == "main" for c in self.converters.values() if c.kind == "Module" for p in c.procs):
             mod = next(c for c in self.converters.values()
                        if c.kind == "Module" and any(p.name.lower() == "main" for p in c.procs))
-            run = f"{mod.name}.Main();"
+            main = next(p for p in mod.procs if p.name.lower() == "main")
+            run = f"{mod.name}.{main.cs_name}();"
         else:
             forms = [o for o in self.project.objects if o.form is not None]
             startup = forms[0].name if forms else None
@@ -81,7 +88,7 @@ class ProjectConverter:
             "",
             f"namespace {self.namespace}",
             "{",
-            "    public static class Program",
+            f"    public static class {self.entry_class}",
             "    {",
             "        [STAThread]",
             "        public static void Main()",
@@ -103,7 +110,7 @@ class ProjectConverter:
             d = self.designer(obj.name)
             if d is not None:
                 out[f"{safe}.Designer.cs"] = d
-        out["Program.cs"] = self.program()
+        out[f"{self.entry_class}.cs"] = self.program()
         name = namespace_for(self.project.exe_name or self.project.name)
         out[f"{name}.csproj"] = CSPROJ.format(ns=self.namespace, name=name, version="1.0.0")
         return out

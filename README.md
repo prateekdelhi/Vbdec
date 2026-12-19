@@ -22,7 +22,7 @@ CLI and desktop viewer.
   decoding for that control only, and its bytes are kept and reported.
 
 **Code view:** procedures per object, native x86 disassembly (Capstone) with
-runtime/API names and string literals, P-Code byte view.
+runtime/API names and string literals, P-Code disassembly.
 
 **Native code decompiled to VB:** the **Source** tab shows each native
 procedure as Visual Basic: `If`/`ElseIf`/`Else`, `Select Case`, `For`/`Next`
@@ -37,7 +37,20 @@ procedures that the compiler left unnamed are `Proc_0_10`. On the three sample
 programs most procedures come out as their original source apart from
 variable names, and the C# translation of the decompiled code compiles.
 `vbdec decompile Program.exe` prints the same; `vbdec export` writes it into
-the `.frm`/`.bas`/`.cls` files. P-Code bodies are not decompiled yet.
+the `.frm`/`.bas`/`.cls` files.
+
+**P-Code disassembled and decompiled:** programs compiled to P-Code get the
+same Source / Assembly / C# tabs. The disassembler covers every opcode table
+(about 1,500 opcodes) and decodes all 431 procedures of the P-Code test
+programs. The decompiler runs VB's stack machine and rebuilds `For`/`Next`,
+`For Each`, `Do`/`Loop`, `If`/`ElseIf`, `GoSub`, `On Error`/`Resume`,
+`Exit For`/`Do`/`Sub`, file I/O (`Open`, `Print #`, `Input #`, `Get`/`Put`,
+`Line Input`), `ReDim`/`Erase`, `New` (including `Collection`), class
+properties and methods (also through an `Implements` interface), control
+properties, `Declare` calls, ParamArray arguments and `Sub Main`. Functions,
+Subs and Property Get/Let are told apart, with the right parameters. Not done
+yet: `Select Case` (shown as `If`/`GoTo`), UserControl members, control-array
+calls.
 
 **Named object calls (native code):** the Assembly tab names what each
 `call [eax+N]` does: `chkAutomatic.Value`, `tmrAutomatic.Enabled = True`,
@@ -94,9 +107,9 @@ vbdec info --json Program.exe   # machine-readable
 vbdec export Program.exe -o out # write .vbp/.frm/.frx/.bas/.cls
 vbdec export --csharp Program.exe -o out  # C# WinForms project (.csproj)
 vbdec convert Form1.frm         # translate VB6 source to C#
-vbdec decompile Program.exe     # reconstructed VB source (native code)
+vbdec decompile Program.exe     # reconstructed VB source (native or P-Code)
 vbdec decompile Program.exe cmdOK  # only procedures whose name contains cmdOK
-vbdec disasm Program.exe cmdOK  # annotated assembly of matching procedures
+vbdec disasm Program.exe cmdOK  # annotated x86 or P-Code of matching procedures
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
 
@@ -128,8 +141,8 @@ When the program stops, the panels show:
   (`OutputDebugString` text and exceptions).
 
 The engine uses the Win32 debug API and works from 32-bit or 64-bit Python.
-Native-code programs are supported; P-Code debugging needs the P-Code
-disassembler (next phase). Only debug programs you own or may analyse.
+Native-code programs are supported; stepping through P-Code is not
+supported yet. Only debug programs you own or may analyse.
 
 ## Layout
 
@@ -148,6 +161,8 @@ src/vbdec/
   vb6/objcalls.py    names object calls in native code (vtable tracking)
   native/            native code -> VB: runtime function table, expression
                      lifter, control-flow structuring, decompiler
+  pcode/             P-Code: opcode table, disassembler, stack-machine
+                     decompiler
   vb6/source.py      reconstructed source per procedure and per object
   vb6/members*.py    member tables: built in, or from a type library
   convert/           VB6 -> C#: parser, statement/expression translator,
@@ -170,8 +185,8 @@ tests/
 pytest
 ```
 
-The tests use synthetic binaries. Real VB6 sample programs (P-Code and native)
-are needed to validate structure layouts against the real compiler output.
+The tests use synthetic binaries plus real VB6 programs in `tests/samples`
+(native) and `tests/samples/pcode` (P-Code), each with its original source.
 
 ## Credits
 
@@ -184,7 +199,10 @@ names, ordinals, calling conventions and parameters) comes from the
 [`visualbasic`](https://github.com/BinFlip/visualbasic-rs) Rust crate,
 version 0.2.1, Apache License 2.0 (copy in
 `src/vbdec/data/LICENSE-visualbasic-rs.txt`). vbdec corrects some entries in
-`native/runtime.py`.
+`native/runtime.py`. The P-Code opcode table (`src/vbdec/data/pcode_opcodes.csv`)
+and the P-Code test programs in `tests/samples/pcode` (with their sources) come
+from the same project, Copyright ATRAPS LLC, Apache License 2.0; see
+`src/vbdec/data/NOTICE-visualbasic-rs.txt` and `tests/samples/pcode/NOTICE`.
 
 Only analyse binaries you own or are authorised to reverse engineer.
 

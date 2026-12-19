@@ -25,6 +25,7 @@ class Procedure:
     body_size: int = 0
     arg_size: int = 0
     frame_size: int = 0
+    is_main: bool = False  # the project's startup Sub Main
 
     @property
     def qualified_name(self) -> str:
@@ -112,7 +113,25 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
             for p in procs:
                 if p.obj is obj and p.method_index is None and p.address in link_of:
                     p.method_index = link_of[p.address]
+    _name_sub_main(project, procs)
     return procs
+
+
+def _name_sub_main(project: VBProject, procs: list[Procedure]) -> None:
+    """The project's startup ``Sub Main`` (the VB header points at it)."""
+    va = getattr(project.header, "lp_sub_main", 0)
+    if not va:
+        return
+    img = project.image
+    try:
+        code = img.read(va, 5)
+    except PEError:
+        return
+    target = struct.unpack_from("<I", code, 1)[0] if code[0] == 0xBA else follow_native_stub(img, va)
+    for p in procs:
+        if p.address == target and p.name.startswith("Proc_"):
+            p.name = "Main"
+            p.is_main = True
 
 
 def method_links(img: PEImage, obj: VBObject) -> list[int]:

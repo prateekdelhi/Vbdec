@@ -489,16 +489,29 @@ class MainWindow(QMainWindow):
                 self._asm_lines[pr.address] = self.patch.preview.procedure(pr.address)
             elif pr.kind == "native" and self.debug.session:
                 self._asm_lines[pr.address] = self.debug.session.lines(pr)
+            elif pr.kind == "pcode":
+                self._asm_lines[pr.address] = self._pcode_lines(pr)
             else:
                 self._asm_lines[pr.address] = hexdump(self.project.image, pr.body_start, pr.body_size)
         return self._asm_lines[pr.address]
 
+    def _pcode_lines(self, pr: Procedure):
+        """The P-Code instructions; the raw bytes when they cannot be decoded."""
+        from ..pcode.disasm import PCodeDisassembler, PCodeError, pcode_lines
+
+        if getattr(self, "_pdis", None) is None or self._pdis.project is not self.project:
+            self._pdis = PCodeDisassembler(self.project, self.procs)
+        try:
+            return pcode_lines(self.project.image, pr, self._pdis.procedure(pr))
+        except PCodeError:
+            return hexdump(self.project.image, pr.body_start, pr.body_size)
+
     def _make_resolver(self) -> None:
-        """Set up naming of object calls (Me.Caption, Text1.Text = …) for native code."""
+        """Set up naming of object calls (Me.Caption, Text1.Text = …)."""
         self._notes.clear()
         self.calls = None
         p = self.project
-        if p is None or not p.is_native:
+        if p is None:
             return
         try:
             tables = MemberTables.builtin()
@@ -564,7 +577,8 @@ class MainWindow(QMainWindow):
         bps = self.debug.breakpoints
         out = []
         if pr.kind == "pcode":
-            out.append("; P-Code bytes (the P-Code disassembler comes in the next phase)")
+            out.append(f"; P-Code: {pr.body_size} bytes at {pr.body_start:08X}, "
+                       f"arguments {pr.arg_size} bytes, frame {pr.frame_size} bytes")
         target_line = None
         focus = focus if focus is not None else self.current_ip
         patched = self.patch.patched_addresses()
