@@ -378,7 +378,61 @@ class PCodeDecompiler:
                               for (by, pname, t), own in zip(decl, params)]
                 if rtype and kind in ("Function", "Property Get"):
                     ret = f" As {rtype}"
+        if not proc.is_event and all(" " not in p for p in params):
+            params = self.typed_params(proc, params)
+        if not ret and kind in ("Function", "Property Get"):
+            t = self.result_type(proc)
+            if t:
+                ret = f" As {t}"
         return f"{scope} {kind} {proc.name}({', '.join(params)}){ret}"
+
+    _LOAD_TYPES = {"FLdI2": "Integer", "FLdFPR4": "Single", "FLdFPR8": "Double", "FLdR8": "Currency",
+                   "FLdUI1": "Byte", "FDupVar": "Variant"}
+
+    def typed_params(self, proc: Procedure, params: list[str]) -> list[str]:
+        """``ByVal n As Integer`` where the code reads the argument's value straight from the frame
+        with a typed load (a 4-byte argument is read the same way for every type: left untyped)."""
+        try:
+            insns = self.insns(proc)
+        except PCodeError:
+            return params
+        out = []
+        for (off, _), name in zip(self.params(proc), params):
+            kinds = {i.mnemonic for i in insns if any(f == "%a" and v == off for f, v in zip(i.op.operands, i.args))}
+            types = {self._LOAD_TYPES.get(k) for k in kinds}
+            t = types.pop() if len(types) == 1 else None
+            out.append(f"ByVal {name} As {t}" if t else name)
+        return out
+
+    _STORE_TYPES = {"FStFPR8": "Double", "FStFPR4": "Single", "FStR8": "Currency", "FStUI1": "Byte",
+                    "FStI2": "Integer", "FStR4": "Long", "FStVar": "Variant", "FStAd": "Object",
+                    "FStAdFunc": "Object", "FStAdFuncNoPop": "Object"}
+
+    def result_type(self, proc: Procedure) -> str | None:
+        """A Function's type, from how its code stores the result."""
+        try:
+            insns = self.insns(proc)
+        except PCodeError:
+            return None
+        slot, _ = return_info(insns)
+        if slot is None:
+            return None
+        found = set()
+        for k, i in enumerate(insns):
+            if not any(f == "%a" and v == slot for f, v in zip(i.op.operands, i.args)):
+                continue
+            m = i.mnemonic
+            if m.startswith("FStStr") or m == "FStStrCopy":
+                found.add("String")
+            elif m in self._STORE_TYPES:
+                t = self._STORE_TYPES[m]
+                prev = insns[k - 1].mnemonic if k else ""
+                if t == "Integer" and re.match(r"^(Eq|Ne|Lt|Gt|Le|Ge|Not|And|Or|Xor|Like)", prev):
+                    t = "Boolean"
+                found.add(t)
+            elif i.op.movement.startswith("ld") or i.op.movement.startswith("ad") or m == "ILdRf":
+                continue
+        return found.pop() if len(found) == 1 else None
 
     # ---- decompiling -----------------------------------------------------------------------
     def decompile(self, proc: Procedure) -> str:

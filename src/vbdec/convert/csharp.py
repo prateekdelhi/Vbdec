@@ -965,6 +965,10 @@ class ModuleConverter:
             a = self.coerce(a, "double")
         elif b.type in (None, "dynamic", "object") and a.type in num:
             b = self.coerce(b, "double")
+        # decimal (Currency) does not mix with double / float in C#
+        if "decimal" in (a.type, b.type) and {a.type, b.type} & {"double", "float"}:
+            a, b = (self.coerce(a, "decimal") if a.type != "decimal" else a,
+                    self.coerce(b, "decimal") if b.type != "decimal" else b)
         prec = P_EQ if csop in ("==", "!=") else P_REL
         return Expr(f"{a.at(prec)} {csop} {b.at(prec + 1)}", "bool", prec)
 
