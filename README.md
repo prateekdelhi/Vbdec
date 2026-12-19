@@ -165,8 +165,27 @@ Roadmap:
 
 ## Install
 
+**Windows, no Python needed:** download `vbdec-windows-x64.zip` from the
+[Releases](https://github.com/prateekdelhi/Vbdec/releases) page (or the latest
+**Windows build** run under Actions), unzip it and run `vbdec.exe` (the
+desktop app; drop a VB5/VB6 `.exe`, `.dll` or `.ocx` on it, or use
+**File > Open**). `vbdec-cli.exe` is the command line (`vbdec-cli info
+Program.exe`, `vbdec-cli decompile Program.exe`, ...). Every push is built and
+tested on Windows by `.github/workflows/windows.yml`, including the live
+debugger engine on a real 32-bit process; a `v*` tag publishes a release.
+
+From source (any OS; the live debugger needs Windows):
+
 ```bash
 pip install -e '.[gui,dev]'
+```
+
+Build the Windows programs yourself:
+
+```bat
+pip install .[gui] pyinstaller
+pyinstaller --onefile --windowed --name vbdec --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_gui.py
+pyinstaller --onefile --console --name vbdec-cli --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_cli.py
 ```
 
 ## Use

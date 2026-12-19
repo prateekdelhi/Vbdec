@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QIcon,
     QKeySequence,
     QPalette,
     QPen,
@@ -812,8 +813,17 @@ class MainWindow(QMainWindow):
 def run(path: str | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
+    icon = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "vbdec.png")
+    if os.path.exists(icon):
+        app.setWindowIcon(QIcon(icon))
     win = MainWindow()
     win.show()
     if path:
         win.load(path)
+    if os.environ.get("VBDEC_SELFTEST"):
+        # build check: start, open the file, show it, quit (exit code 0 when it loaded)
+        from PySide6.QtCore import QTimer
+
+        ok = path is None or win.project is not None
+        QTimer.singleShot(1500, lambda: app.exit(0 if ok else 3))
     return app.exec()

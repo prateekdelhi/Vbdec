@@ -26,4 +26,4 @@ testpaths = ["tests"]
 pythonpath = ["src", "tests"]
 
 [tool.setuptools.package-data]
-vbdec = ["data/*.csv", "data/*.txt"]
+vbdec = ["data/*.csv", "data/*.txt", "data/*.png"]

@@ -1,0 +1,67 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # publish the release on a tag
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[gui,dev]" pyinstaller
+
+      - name: Tests (including the live debugger engine on a real process)
+        run: python -m pytest -q
+
+      - name: Build vbdec.exe (GUI) and vbdec-cli.exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name vbdec `
+            --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_gui.py
+          pyinstaller --noconfirm --clean --onefile --console --name vbdec-cli `
+            --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_cli.py
+
+      - name: Check the built programs
+        shell: pwsh
+        run: |
+          .\dist\vbdec-cli.exe info tests\samples\UUID2.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\dist\vbdec-cli.exe decompile tests\samples\pcode\flow\flow.exe | Select-Object -First 20
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:VBDEC_SELFTEST = "1"
+          $p = Start-Process .\dist\vbdec.exe -ArgumentList "tests\samples\UUID2.exe" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "vbdec.exe self-test failed: $($p.ExitCode)"; exit 1 }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist\vbdec.exe, dist\vbdec-cli.exe, LICENSE, README.md out\
+          Compress-Archive -Path out\* -DestinationPath vbdec-windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vbdec-windows-x64
+          path: vbdec-windows-x64.zip
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create "${{ github.ref_name }}" vbdec-windows-x64.zip --title "vbdec ${{ github.ref_name }}" --notes "Windows build: vbdec.exe (GUI) and vbdec-cli.exe (command line). Unzip and run; no installation needed."
