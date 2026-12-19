@@ -7,6 +7,7 @@ name = "vbdec"
 version = "0.1.0"
 description = "Decompiler for Visual Basic 5/6 executables (P-Code and native)"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["pefile>=2023.2.7"]
 

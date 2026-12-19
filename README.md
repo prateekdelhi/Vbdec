@@ -58,3 +58,7 @@ The tests use synthetic binaries. Real VB6 sample programs (P-Code and native)
 are needed to validate structure layouts against the real compiler output.
 
 Only analyse binaries you own or are authorised to reverse engineer.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
