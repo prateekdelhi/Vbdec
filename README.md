@@ -185,7 +185,7 @@ Build the Windows programs yourself:
 ```bat
 pip install .[gui] pyinstaller
 pyinstaller --onefile --windowed --name vbdec --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_gui.py
-pyinstaller --onefile --console --name vbdec-cli --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_cli.py
+pyinstaller --onefile --console --name vbdec-cli --icon packaging/vbdec.ico --collect-data vbdec --exclude-module PySide6 packaging/vbdec_cli.py
 ```
 
 ## Use

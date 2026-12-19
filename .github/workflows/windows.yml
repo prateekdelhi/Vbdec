@@ -36,7 +36,7 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --windowed --name vbdec `
             --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_gui.py
           pyinstaller --noconfirm --clean --onefile --console --name vbdec-cli `
-            --icon packaging/vbdec.ico --collect-data vbdec packaging/vbdec_cli.py
+            --icon packaging/vbdec.ico --collect-data vbdec --exclude-module PySide6 packaging/vbdec_cli.py
 
       - name: Check the built programs
         shell: pwsh
