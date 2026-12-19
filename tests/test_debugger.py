@@ -40,7 +40,7 @@ def bstr(mem, addr, text):
 def test_values():
     m = FakeMemory()
     m.put(0x1000, struct.pack("<i", -5))
-    assert read_value(m, 0x1000, "Long").startswith("-5")
+    assert read_value(m, 0x1000, "Long") == "-5"
     m.put(0x1010, struct.pack("<h", -1))
     assert read_value(m, 0x1010, "Boolean") == "True"
     m.put(0x1020, struct.pack("<d", 2.5))
@@ -50,11 +50,19 @@ def test_values():
     m.put(0x1040, struct.pack("<I", 0))
     assert read_value(m, 0x1040, "String") == "vbNullString"
     assert read_value(m, 0x1040, "Object") == "Nothing"
+    # a Long that actually points at a string shows the string
+    m.put(0x1044, struct.pack("<I", bstr(m, 0x404004, "hidden text")))
+    assert read_value(m, 0x1044, "Long") == '"hidden text"'
+    m.put(0x404100, b"ANSI text\0")
+    m.put(0x1048, struct.pack("<I", 0x404100))
+    assert read_value(m, 0x1048, "Long") == '"ANSI text" (ANSI)'
+    m.put(0x104C, struct.pack("<I", 0x2A41F80))
+    assert read_value(m, 0x104C, "Object") == "(object)"
     # Variant holding a String, a Long, and Empty
     m.put(0x1050, struct.pack("<HHHHI", 8, 0, 0, 0, bstr(m, 0x3004, "abc")) + b"\0" * 4)
     assert read_value(m, 0x1050, "Variant") == '"abc"  (String)'
     m.put(0x1060, struct.pack("<HHHHi", 3, 0, 0, 0, 42) + b"\0" * 4)
-    assert read_value(m, 0x1060, "Variant").startswith("42")
+    assert read_value(m, 0x1060, "Variant") == "42  (Long)"
     m.put(0x1070, b"\0" * 16)
     assert read_value(m, 0x1070, "Variant") == "Empty"
     m.put(0x1080, struct.pack("<d", 45000.5))
@@ -92,7 +100,7 @@ def test_watch_expressions():
     m = FakeMemory()
     regs = {r: 0 for r in ("eax", "ebx", "ecx", "edx", "esi", "edi", "esp", "eip")}
     regs["ebp"] = 0x12F000
-    m.put(0x12F000 - 0x24, struct.pack("<I", bstr(m, 0x5004, "WHITNEY")))
+    m.put(0x12F000 - 0x24, struct.pack("<I", bstr(m, 0x505004, "WHITNEY")))
     m.put(0x5B79444, struct.pack("<i", 1234))
     fr = analyse_frame([L(1, "lea", "edx, [ebp - 0x24]"), L(2, "call", "x", "__vbaFreeStr")])
     assert evaluate("var_24", regs, m, fr).value == '"WHITNEY"'
@@ -100,7 +108,9 @@ def test_watch_expressions():
     assert evaluate("g_5B79444", regs, m, fr).value.startswith("1234")
     assert evaluate("&H5B79444 as Long", regs, m, fr).value.startswith("1234")
     assert evaluate("[0x5B79444]", regs, m, fr).address == 0x5B79444
-    assert evaluate("ebp", regs, m, fr).value.startswith("&H0012F000")
+    assert evaluate("ebp", regs, m, fr).value == str(0x12F000)
+    regs["eax"] = 0x505004  # a register pointing at a string shows the text
+    assert evaluate("eax", regs, m, fr).value == '"WHITNEY"'
     with pytest.raises(WatchError):
         evaluate("hello world", regs, m, fr)
     with pytest.raises(WatchError):
@@ -122,6 +132,14 @@ def test_session_on_real_program():
     m.put(0x12F100, struct.pack("<II", 0, 0))
     regs = {"eip": s.lines(click)[0].address, "ebp": 0x12F000}
     st = s.call_stack(regs, m)
+    # Me is shown by name
+    m.put(0x12F008, struct.pack("<I", 0x2A41F80))
+    rows = {v.name: v.value for v in s.variables(click, regs, m)}
+    assert rows["Me"] == "frmUUID2 (Form)"
+    full = dict(regs, eax=0x2A41F80, ebx=0, ecx=0, edx=0, esi=0, edi=0, esp=0, eflags=0x40)
+    regrows = {r[0]: r for r in s.register_rows(full, m)}
+    assert regrows["eax"][3] == "frmUUID2 (Form)" and regrows["eflags"][3] == "ZF"
+    assert regrows["eip"][3].startswith("frmUUID2.cmdGenerate_Click")
     assert [e.label.split(" +")[0] for e in st] == ["frmUUID2.cmdGenerate_Click", "frmUUID2.cmdGenerate_Click"]
     # relocated image
     s.set_runtime_base(p.image.image_base + 0x10000)

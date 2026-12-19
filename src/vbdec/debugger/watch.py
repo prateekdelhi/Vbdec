@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass
 
 from .frame import Frame
-from .values import Memory, parse_type, read_value
+from .values import Memory, describe_pointer, parse_type, read_value
 
 REGISTERS = ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip")
 _AS = re.compile(r"^(.*?)\s+as\s+(\w+)\s*$", re.I)
@@ -54,7 +54,8 @@ def evaluate(expr: str, regs: dict[str, int], mem: Memory, frame: Frame | None) 
 
     if low in REGISTERS and vbtype is None:
         v = regs[low]
-        return WatchResult(expr, None, "Register", f"&H{v:08X}  ({v if v < 0x80000000 else v - 0x100000000})")
+        shown = describe_pointer(mem, v) or str(v if v < 0x80000000 else v - 0x100000000)
+        return WatchResult(expr, None, "Register", shown)
 
     slot = frame.find(text) if frame else None
     if slot is None and re.fullmatch(r"g_[0-9a-f]+", low):

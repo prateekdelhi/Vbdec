@@ -43,11 +43,11 @@ class _Bridge(QObject):
     loaded = Signal(int)
 
 
-def _table(headers: list[str]) -> QTableWidget:
+def _table(headers: list[str], stretch: int = -1) -> QTableWidget:
     t = QTableWidget(0, len(headers))
     t.setHorizontalHeaderLabels(headers)
     t.verticalHeader().hide()
-    t.horizontalHeader().setSectionResizeMode(len(headers) - 1, QHeaderView.ResizeMode.Stretch)
+    t.horizontalHeader().setSectionResizeMode(stretch % len(headers), QHeaderView.ResizeMode.Stretch)
     t.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     t.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     return t
@@ -90,7 +90,7 @@ class DebugController:
     def _build_panels(self) -> None:
         B = Qt.DockWidgetArea.BottomDockWidgetArea
         R = Qt.DockWidgetArea.RightDockWidgetArea
-        self.locals = _table(["Name", "Type", "Address", "Value"])
+        self.locals = _table(["Name", "Value", "Type", "Address"], stretch=1)
         self.locals.cellDoubleClicked.connect(self._watch_from_locals)
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -105,10 +105,10 @@ class DebugController:
         row.addWidget(self.watch_input)
         row.addWidget(add)
         row.addWidget(rem)
-        self.watch = _table(["Expression", "Type", "Address", "Value"])
+        self.watch = _table(["Expression", "Value", "Type", "Address"], stretch=1)
         lay.addLayout(row)
         lay.addWidget(self.watch)
-        self.regs = _table(["Register", "Value"])
+        self.regs = _table(["Register", "Value", "Points to", "Hex"], stretch=2)
         self.stack = _table(["Address", "Where"])
         self.stack.cellDoubleClicked.connect(self._goto_stack)
         self.bp_table = _table(["Address", "Where"])
@@ -332,11 +332,11 @@ class DebugController:
         except OSError as exc:
             self._log(f"Cannot read registers: {exc}")
             return
-        _fill(self.regs, [[r, f"{regs[r]:08X}"] for r in REG_ORDER])
+        _fill(self.regs, [[r[0], r[2], r[3], r[1]] for r in self.session.register_rows(regs, self.dbg)])
         proc = self.session.proc_at(self.session.to_static(regs["eip"]))
         if proc:
             rows = self.session.variables(proc, regs, self.dbg)
-            _fill(self.locals, [[v.name, v.vbtype, f"{v.address:08X}", v.value] for v in rows])
+            _fill(self.locals, [[v.name, v.value, v.vbtype, f"{v.address:08X}"] for v in rows])
             self.docks[0].setWindowTitle(f"Locals - {proc.qualified_name}")
         else:
             _fill(self.locals, [])
@@ -350,13 +350,13 @@ class DebugController:
         frame = self.session.frame(proc) if (self.session and proc) else None
         for expr in self.watches:
             if not self.stopped or regs is None:
-                rows.append([expr, "", "", "<not stopped>"])
+                rows.append([expr, "<not stopped>", "", ""])
                 continue
             try:
                 r = evaluate(expr, regs, self.dbg, frame)
-                rows.append([expr, r.vbtype, f"{r.address:08X}" if r.address is not None else "", r.value])
+                rows.append([expr, r.value, r.vbtype, f"{r.address:08X}" if r.address is not None else ""])
             except (WatchError, KeyError) as exc:
-                rows.append([expr, "", "", f"<{exc}>"])
+                rows.append([expr, f"<{exc}>", "", ""])
         _fill(self.watch, rows)
 
     def _add_watch(self) -> None:

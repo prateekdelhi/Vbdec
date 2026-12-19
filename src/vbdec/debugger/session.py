@@ -11,7 +11,8 @@ from ..pe import PEError
 from ..vb6.procedures import Procedure
 from ..vb6.project import VBProject
 from .frame import Frame, Slot, analyse_frame
-from .values import Memory, read_value
+from . import values as _values
+from .values import Memory, describe_pointer, read_value
 
 MAX_STACK = 64
 
@@ -94,8 +95,29 @@ class Session:
         return f"{static_addr:#010x} (runtime or system DLL)"
 
     # ---- variables ----------------------------------------------------------------------
+    def register_rows(self, regs: dict[str, int], mem: Memory) -> list[list[str]]:
+        """Register, hex, decimal, and what it points to (text or code location)."""
+        rows = []
+        for r in ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip", "eflags"):
+            v = regs[r]
+            signed = v - 0x100000000 if v >= 0x80000000 else v
+            if r == "eip":
+                points = self.label(self.to_static(v))
+            elif r == "eflags":
+                points = " ".join(f for f, bit in (("CF", 0), ("ZF", 6), ("SF", 7), ("OF", 11)) if v >> bit & 1)
+            else:
+                points = _values.object_names.get(v) or describe_pointer(mem, v) or ""
+            rows.append([r, f"{v:08X}", str(signed), points])
+        return rows
+
     def variables(self, proc: Procedure, regs: dict[str, int], mem: Memory) -> list[VarRow]:
         fr = self.frame(proc)
+        if proc.obj.kind != "Module" and fr.args and fr.args[0].name == "Me":
+            try:
+                me = struct.unpack("<I", mem.read(regs["ebp"] + 8, 4))[0]
+                _values.object_names[me] = f"{proc.obj.name} ({proc.obj.kind})"
+            except OSError:
+                pass
         rows = []
         for kind, slots in (("arg", fr.args), ("local", fr.locals), ("global", fr.globals)):
             for s in slots:

@@ -60,6 +60,49 @@ def _quote(s: str | None) -> str:
     return "vbNullString" if s is None else '"' + s.replace('"', '""') + '"'
 
 
+def _printable(s: str) -> bool:
+    return bool(s) and all(ch.isprintable() or ch in "\r\n\t" for ch in s)
+
+
+def describe_pointer(mem: Memory, value: int) -> str | None:
+    """If ``value`` points at text, return that text (quoted); otherwise None.
+
+    Used for numbers that are really pointers: a String the type analysis did
+    not recognise, or a register holding a string.
+    """
+    if value < 0x10000:
+        return None
+    try:
+        n = _u32(mem, value - 4)
+        if 0 < n <= 0x10000 and n % 2 == 0:
+            raw = mem.read(value, min(n, MAX_STRING * 2) + 2)
+            if raw[n:n + 2] == b"\0\0" or n > MAX_STRING * 2:
+                s = raw[: min(n, MAX_STRING * 2)].decode("utf-16-le", errors="strict")
+                if _printable(s):
+                    return _quote(s)
+    except (OSError, MemoryError_, UnicodeDecodeError):
+        pass
+    raw = b""
+    while len(raw) < 64 and b"\0" not in raw:  # small reads: text may end near a page edge
+        try:
+            raw += mem.read(value + len(raw), 1 if len(raw) >= 8 else 8)
+        except (OSError, MemoryError_):
+            try:
+                raw += mem.read(value + len(raw), 1)
+            except (OSError, MemoryError_):
+                break
+    end = raw.find(b"\0")
+    if end >= 3:
+        s = raw[:end].decode("latin-1")
+        if _printable(s) and all(32 <= ord(c) < 127 or c in "\r\n\t" for c in s):
+            return _quote(s) + " (ANSI)"
+    return None
+
+
+# Names for known object pointers (e.g. Me -> "frmMain (Form)"), set by the session.
+object_names: dict[int, str] = {}
+
+
 def read_value(mem: Memory, addr: int, vbtype: str) -> str:
     """Format the value of type ``vbtype`` stored at ``addr`` like VB would show it."""
     try:
@@ -72,7 +115,8 @@ def read_value(mem: Memory, addr: int, vbtype: str) -> str:
             return str(struct.unpack("<h", mem.read(addr, 2))[0])
         if vbtype == "Long":
             v = struct.unpack("<i", mem.read(addr, 4))[0]
-            return f"{v}  (&H{v & 0xFFFFFFFF:X})"
+            text = describe_pointer(mem, v & 0xFFFFFFFF)
+            return f"{text}" if text else str(v)
         if vbtype == "Pointer":
             return f"&H{_u32(mem, addr):08X}"
         if vbtype == "Single":
@@ -87,7 +131,10 @@ def read_value(mem: Memory, addr: int, vbtype: str) -> str:
             return _quote(read_bstr(mem, _u32(mem, addr)))
         if vbtype == "Object":
             p = _u32(mem, addr)
-            return "Nothing" if p == 0 else f"<object &H{p:08X}>"
+            if p == 0:
+                return "Nothing"
+            name = object_names.get(p) if object_names else None
+            return name or "(object)"
         if vbtype == "Variant":
             return read_variant(mem, addr)
     except MemoryError_ as exc:
