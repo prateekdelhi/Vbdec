@@ -56,6 +56,25 @@ def _read_pcode_desc(img: PEImage, proc: Procedure) -> bool:
     return img.is_valid_va(proc.body_start)
 
 
+CTL_WITHEVENTS = 46  # ControlInfo type of a WithEvents variable
+CTL_IMPLEMENTS = 122  # ... and of an implemented interface
+
+
+def _withevents_events(project: VBProject, obj, ctl) -> list[str] | None:
+    """Event names of the class a WithEvents variable holds: the one project object with
+    as many events as the variable's sink has slots."""
+    from .components import event_names as names_of
+
+    found = []
+    for o in project.objects:
+        if o is obj:
+            continue
+        names = names_of(project, o.name)
+        if names and len(names) == ctl.info.event_count:
+            found.append(names)
+    return found[0] if len(found) == 1 else None
+
+
 def collect_procedures(project: VBProject) -> list[Procedure]:
     img = project.image
     native = project.is_native
@@ -83,9 +102,22 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
             pid = prog_ids.get(c.name, "")
             if pid and pid.rsplit(".", 1)[-1].lower() in own_objects:
                 hosted = event_names_of(project, pid.rsplit(".", 1)[-1])
+            iface_methods = None  # Implements: the interface's procedures, after 4 IUnknown-like slots
+            source_events = None  # WithEvents variable: the events of the class it holds
+            if hosted is None and c.control_type == CTL_IMPLEMENTS:
+                iface = next((o for o in project.objects if o.name == c.name and o is not obj), None)
+                if iface is not None:
+                    iface_methods = [m.name for m in iface.methods]
+            elif hosted is None and c.control_type == CTL_WITHEVENTS:
+                source_events = _withevents_events(project, obj, c)
             for h in c.handlers:
                 if hosted is not None:
                     ev = hosted_event(hosted, h.index)
+                elif iface_methods is not None:
+                    k = h.index - 4
+                    ev = iface_methods[k] if 0 <= k < len(iface_methods) else None
+                elif source_events is not None:
+                    ev = source_events[h.index] if h.index < len(source_events) else None
                 else:
                     ev = event_name(ctype, h.index, c.event_count)
                 label = f"{c.name}_{ev}" if ev else f"{c.name}_Event{h.index}"
@@ -115,10 +147,13 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
                 procs.append(Procedure(obj, label, "native", target, link_of.get(target), True))
         # Every procedure of a native object has a link thunk, private ones included.
         # The first entries are the get/let accessors of public variables (no code of ours).
-        skip = max(len(links) - len(obj.methods), 0)
+        skip = accessor_links(links, obj)
         # The links list public procedures first (the ones with names), then private ones,
         # each group in source order.
-        ordered = [m for m in obj.methods if m.name] + [m for m in obj.methods if not m.name]
+        # An Implements procedure (Measure_Area) has a name but sits with the private ones.
+        own = {o.name for o in project.objects if o is not obj}
+        public = [m for m in obj.methods if m.name and m.name.split("_", 1)[0] not in own]
+        ordered = public + [m for m in obj.methods if m not in public]
         for i, target in enumerate(links):
             if i < skip or not target or target in seen or not img.is_valid_va(target):
                 continue
@@ -149,6 +184,15 @@ def _name_sub_main(project: VBProject, procs: list[Procedure]) -> None:
         if p.address == target and p.name.startswith("Proc_"):
             p.name = "Main"
             p.is_main = True
+
+
+def accessor_links(links: list[int], obj: VBObject) -> int:
+    """How many links at the start are a public variable's get/let accessors. The slots of
+    WithEvents variables at the end have no link (0) and are not counted."""
+    n = len(links)
+    while n and not links[n - 1]:
+        n -= 1
+    return max(n - len(obj.methods), 0)
 
 
 def method_links(img: PEImage, obj: VBObject) -> list[int]:

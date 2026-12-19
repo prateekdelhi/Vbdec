@@ -389,3 +389,51 @@ def withevents_source(project, obj, handler: str):
         if ev in names:
             found.append((o, names.index(ev) + 1))
     return found[0] if len(found) == 1 else None
+
+
+def event_record_for(project, proc) -> ProcRecord | None:
+    """The record of the event a handler answers: an event of one of the project's own
+    UserControls placed on the designer, or of the class a WithEvents variable holds."""
+    if "_" not in proc.name:
+        return None
+    import re
+
+    from .events import EXTENDER_SLOTS
+
+    ctl, ev = proc.name.rsplit("_", 1)
+    host = hosted_class(proc.obj, ctl, project)
+    obj = next((o for o in project.objects if o.name == host), None) if host else None
+    if obj is None:
+        src = withevents_source(project, proc.obj, proc.name)
+        return own_event_record(project, src[0], src[1]) if src else None
+    names = own_event_names(project, obj) or event_names(project, obj.name)
+    m = re.fullmatch(r"Event(\d+)", ev)
+    index = int(m.group(1)) - EXTENDER_SLOTS + 1 if m else (names.index(ev) + 1 if ev in names else None)
+    return own_event_record(project, obj, index) if index else None
+
+
+def signature_record(project, proc, method_vtable: int | None = None,
+                     by_index: bool = True) -> tuple[ProcRecord, bool] | None:
+    """(record, private) describing a procedure: an Implements procedure, a public procedure
+    of the object, or an event handler of a project object's event."""
+    impl = implemented_interface(project, proc)
+    if impl:
+        return impl[1], True
+    if proc.is_event:
+        rec = event_record_for(project, proc)
+        return (rec, True) if rec else None
+    if proc.name.startswith("Proc_"):
+        return None
+    if by_index:
+        rec = procedure_record(project, proc, method_vtable)
+    else:
+        funcs, _ = descriptor_tables(project, proc.obj)
+        rec = next((r for r in funcs if r.vtable == method_vtable), None) if method_vtable is not None else None
+    return (rec, False) if rec else None
+
+
+def stack_slots(p: ParamInfo) -> int:
+    """4-byte stack slots a parameter takes in native code (ByVal Double 2, ByVal Variant 4)."""
+    if p.byref or p.array or p.type is None:
+        return 1
+    return {"Double": 2, "Currency": 2, "Date": 2, "Variant": 4}.get(p.type, 1)

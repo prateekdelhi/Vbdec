@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from ..pe import PEError
 from .members import DESIGNER_VTABLE_SIZE, FORM_VTABLE_SIZE, MemberTables
-from .procedures import Procedure, method_links
+from .procedures import Procedure, accessor_links, method_links
 from .project import VBObject, VBProject
 
 CONTROL_SLOTS = 256  # accessor slots reserved after the _Form members
@@ -91,6 +91,7 @@ class ObjectLayout:
     controls: dict[int, tuple[str, str]] = field(default_factory=dict)  # vtable offset -> (name, type)
     methods: dict[int, Procedure] = field(default_factory=dict)  # vtable offset -> procedure
     variables: dict[int, tuple[str, str]] = field(default_factory=dict)  # vtable offset -> (name, get/let)
+    var_classes: dict[str, str] = field(default_factory=dict)  # WithEvents variable -> the class it holds
     method_base: int = 0
     base_iface: str = "Form"
     controls_end: int = 0x6F8  # control accessors are below this offset
@@ -212,7 +213,7 @@ class ObjectCallResolver:
             for c, i in zip(missing, free):
                 lay.controls[size + 4 * i] = (c.name, c.type_name.split(".")[-1])
         links = method_links(self.img, obj) if self.project.is_native else []
-        skip = max(len(links) - len(obj.methods), 0)
+        skip = accessor_links(links, obj)
         lay.method_base = self._method_base(obj, kind, skip)
         names = {v.dispid: v.name for v in obj.public_vars}
         for i in range(skip):  # public variables: a get/let pair each
@@ -246,6 +247,7 @@ class ObjectCallResolver:
             return lay
         for pr in mine:
             lay.methods[lay.method_base + 4 * pr.method_index] = pr
+        self._withevents_slots(obj, lay, mine)
         return lay
 
     def _withevents_slots(self, obj: VBObject, lay: ObjectLayout, mine: list[Procedure]) -> None:
@@ -263,8 +265,10 @@ class ObjectCallResolver:
             var = pr.name.rsplit("_", 1)[0]
             if var in controls or var in order:
                 continue
-            if withevents_source(self.project, obj, pr.name):
+            src = withevents_source(self.project, obj, pr.name)
+            if src:
                 order.append(var)
+                lay.var_classes[var] = src[0].name
         if not order or not lay.methods:
             return
         end = max(lay.methods) + 4
@@ -487,6 +491,10 @@ class ObjectCallResolver:
             if off in lay.variables:
                 vname, invoke = lay.variables[off]
                 value = self._value(args, invoke, vname)
+                cls = lay.var_classes.get(vname)
+                if cls and invoke == "get" and args and args[-1] is not None and args[-1].kind == "addr":
+                    other = self.by_name.get(cls.lower())
+                    st.slots[args[-1].value] = ObjRef("obj", vname, other.base_iface if other else "", owner=cls)
                 return CallInfo(ln.address, describe(target.name, vname, invoke, value), target.name, vname, invoke)
         if off in (0x4, 0x8):
             return None  # AddRef / Release: reference counting, not program logic

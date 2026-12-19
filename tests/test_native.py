@@ -73,8 +73,8 @@ def test_uuid2_make_uuid(built):
 def test_uuid2_error_handling_and_objects(built):
     reg = lines(code(built, "UUID2", "frmUUID2.isRegKey"))
     assert reg[:7] == [
-        "Public Function isRegKey(p1)", "Dim var_24, var_38", 'Set var_24 = CreateObject("WScript.Shell")',
-        "On Error Resume Next", "isRegKey = False", "var_38 = var_24.RegRead(p1)", "If Err.Number = 0 Then"]
+        "Public Function isRegKey(inputKey As String) As Variant", "Dim var_24, var_38", 'Set var_24 = CreateObject("WScript.Shell")',
+        "On Error Resume Next", "isRegKey = False", "var_38 = var_24.RegRead(inputKey)", "If Err.Number = 0 Then"]
     assert 'ElseIf var_38 = "" Then' in reg
     assert 'ElseIf InStr(Err.Description, "Unable") <> 0 Then' in reg
     assert "Err.Clear" in reg

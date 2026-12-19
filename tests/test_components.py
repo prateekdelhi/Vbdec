@@ -139,3 +139,21 @@ def test_standard_exe_records():
                  "Private Sub Gauge1_Changed(ByVal NewValue As Long)"]:
         assert want in board, want
     assert "RaiseEvent Changed(v)" in lines(fsrc["Gauge"])
+
+
+def test_native_records():
+    """The same records name native-code procedures, events, WithEvents and Implements."""
+    p = project("events-native")
+    src = object_sources(SourceBuilder(p, collect_procedures(p)))
+    listener = lines(src["Listener"])
+    for want in ["Private WithEvents m_Source As Source", "Public Function Listen(ByVal steps As Long) As Long",
+                 "Set Me.m_Source = New Source", "Set Me.m_Source = Nothing", "Public Property Get Log() As String",
+                 "Private Sub m_Source_Ticked(ByVal n As Long, ByVal ratio As Double, Cancel As Boolean)",
+                 "If ratio > 0.5 Then"]:
+        assert want in listener, want
+    ring = lines(src["Ring"])
+    for want in ["Implements Measure", "Public Property Let Radius(ByVal r As Single)",
+                 "Public Property Get Radius() As Single", "Private Function Measure_Area() As Single",
+                 "Private Property Get Measure_Valid() As Boolean"]:
+        assert want in ring, want
+    assert "Public Event Ticked(ByVal n As Long, ByVal ratio As Double, Cancel As Boolean)" in lines(src["Source"])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from ..disasm import NORETURN, Disassembler, Line
 from ..pe import PEError
@@ -89,8 +90,31 @@ class NativeDecompiler:
                     sig.ret_slot = self._slot_of(lines, ln, m.group(2))
                     break
         names = []
+        from ..vb6.components import signature_record
+
+        found = signature_record(self.project, proc, self._vtable_of(proc), by_index=False)
+        sig.record = found[0] if found else None
+        if sig.record is not None:
+            rec = sig.record
+            if rec.returns and n == len(rec.params) + 1:
+                sig.is_function = True
+            elif not rec.returns and rec.invoke != 1 and n == len(rec.params):
+                sig.is_function = False
         count = n - (1 if sig.is_function else 0)
-        if proc.is_event:
+        from ..vb6.components import stack_slots
+
+        rec = sig.record
+        is_array = proc.is_event and f"{proc.obj.name}.{proc.name.rsplit('_', 1)[0]}".lower() in self.arrays
+        real = rec is not None and not any(p.name == f"p{k + 1}" for k, p in enumerate(rec.params))
+        if rec is not None and not is_array and sum(stack_slots(p) for p in rec.params) == count:
+            # a ByVal Double takes two slots: the second one gets a name of its own
+            names = []
+            for k, p in enumerate(rec.params):
+                base = p.name if real else f"p{k + 1}"
+                names.append(base)
+                names += [f"{base}_{j}" for j in range(1, stack_slots(p))]
+            sig.decl = [p if real else replace(p, name=f"p{k + 1}") for k, p in enumerate(rec.params)]
+        elif proc.is_event:
             ev = proc.name.rsplit("_", 1)[-1]
             names = [p.split(" ")[0] for p in EVENT_PARAMS.get(ev, [])]
             ctl = proc.name.rsplit("_", 1)[0]
@@ -103,6 +127,12 @@ class NativeDecompiler:
         sig.params = names
         self._sigs[proc.address] = sig
         return sig
+
+    def _vtable_of(self, proc: Procedure) -> int | None:
+        lay = self.calls.layouts.get(id(proc.obj))
+        if lay is None:
+            return None
+        return next((vt for vt, pr in lay.methods.items() if pr is proc), None)
 
     @staticmethod
     def _slot_of(lines: list[Line], store: Line, reg: str) -> int | None:
@@ -119,6 +149,18 @@ class NativeDecompiler:
         kind = "Function" if sig.is_function else "Sub"
         scope = "Private" if proc.is_event or proc.name.startswith("Proc_") else "Public"
         params = list(sig.params)
+        rec = getattr(sig, "record", None)
+        if rec is not None and sig.decl is not None:
+            from ..vb6.components import implemented_interface
+
+            impl = implemented_interface(self.project, proc)
+            if impl:
+                scope = "Private"
+            if rec.invoke in (1, 2, 3) and (impl or not proc.is_event):
+                kind = {1: "Property Get", 2: "Property Let", 3: "Property Set"}[rec.invoke]
+            params = [p.decl() for p in sig.decl]
+            ret = f" As {rec.returns}" if rec.returns and kind in ("Function", "Property Get") else ""
+            return f"{scope} {kind} {proc.name}({', '.join(params)}){ret}", kind.split()[0] if " " in kind else kind
         if proc.is_event:
             ev = proc.name.rsplit("_", 1)[-1]
             typed = EVENT_PARAMS.get(ev, [])
@@ -145,6 +187,8 @@ class NativeDecompiler:
         lifter = Lifter(self.project.image, self.dis.imports, notes, self.signature, self.dis,
                         proc.name, sig.params, sig.ret_slot,
                         {v.offset: v.name for v in proc.obj.public_vars})
+        lifter.class_names = {o.descriptor.lp_object_info: o.name for o in self.project.objects
+                              if o.descriptor.lp_object_info}
         blocks = self._blocks(lines)
         handlers = self._handlers.get(proc.address, {})
         for idx, addr in handlers.items():

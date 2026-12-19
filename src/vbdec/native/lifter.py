@@ -112,6 +112,8 @@ class Signature:
     params: list[str]
     is_function: bool = False
     ret_slot: int | None = None
+    record: object = None  # vbdec.vb6.components.ProcRecord when the object describes it
+    decl: list | None = None  # ParamInfo per VB parameter (for the header), with the record
 
 
 class _Mem:
@@ -241,6 +243,7 @@ class Lifter:
         self.strings = strings  # Disassembler (string_at)
         self.proc_name = proc_name
         self.params = params
+        self.class_names: dict[int, str] = {}  # ObjectInfo address -> class name (for New)
         self.ret_slot = ret_slot
         self.defs: list[Def] = []
         self.slot_defs: dict[int, int] = {}
@@ -1070,6 +1073,16 @@ class Lifter:
                     self.freed_in_body.add(a.off)
                     st.mem.pop(a.off, None)
                     st.var.pop(a.off, None)
+            return
+        if name == "__vbaNew" and args:
+            # New <class>: the argument is the class's ObjectInfo
+            a = strip(args[0]) if isinstance(args[0], Expr) else None
+            cls = self.class_names.get(a.value) if isinstance(a, Const) and isinstance(a.value, int) else None
+            regs["eax"] = Name(f"New {cls}") if cls else Call("New", [args[0]])
+            return
+        if name == "__vbaCastObj" and len(args) >= 1:
+            v = self.value(args[0])
+            regs["eax"] = Name("Nothing") if isinstance(strip(v), Const) and strip(v).value == 0 else v
             return
         if name in ("__vbaStrMove", "__vbaStrCopy", "__vbaObjSet", "__vbaObjSetAddref", "__vbaStrVarMove") and \
                 name != "__vbaStrVarMove":
