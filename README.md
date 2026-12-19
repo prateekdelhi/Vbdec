@@ -109,6 +109,16 @@ C/C++, Delphi). The verdict is in the **Summary** tab and in `vbdec info`;
 vbdec explains why, and for UPX it offers to unpack a copy
 (`Program.unpacked.exe`, using your installed `upx`) and open that.
 
+**Compare two builds:** **File > Compare with another build** (or
+`vbdec diff old.exe new.exe`) lines up two versions of a program, or a
+program and its patched copy, and lists procedures changed / added / removed
+(judged on the decompiled source, ignoring addresses that move between
+builds, and shown as a coloured unified diff), form controls and properties,
+string literals, `Declare`s, resources and version information. For two files
+with the same layout it also lists every differing byte range and the
+procedure it is in; double-click one to jump to it. `vbdec diff` exits with 0
+when the programs are the same and 1 when they differ.
+
 **C# conversion:** the **C#** tab shows the Visual Basic code and its C#
 translation side by side, scrolled together. Forms become WinForms classes
 (`Form.Designer.cs` with every control, menu, position and event wired up),
@@ -157,6 +167,7 @@ vbdec decompile Program.exe cmdOK  # only procedures whose name contains cmdOK
 vbdec disasm Program.exe cmdOK  # annotated x86 or P-Code of matching procedures
 vbdec decompile Program.vbdproj  # with the renames and comments of a project file
 vbdec resources Program.exe -o res  # icons (.ico), bitmaps, version, .frx data
+vbdec diff old.exe new.exe      # what changed between two builds (--brief: no source diffs)
 vbdec detect Program.exe        # packed? protected? which compiler?
 vbdec xrefs Program.exe isRegKey  # every place that refers to isRegKey
 vbdec xrefs Program.exe           # everything referred to, with counts
@@ -226,6 +237,8 @@ src/vbdec/
   xrefs.py           cross-reference index, text and byte search
   resources.py       PE resources and .frx data, as ready-to-use files
   gui/resourcepanel.py  Resources tab
+  diff.py            compare two builds: procedures, forms, strings, bytes
+  gui/diffpanel.py   Compare tab
   packers.py         packer / protector / compiler detection, UPX unpacking
   workspace.py       project files: renames, comments, saved patches
   gui/projectpanel.py  Edit menu (rename, comment), Save project

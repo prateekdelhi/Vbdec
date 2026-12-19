@@ -33,6 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
     dec.add_argument("--project", help="a .vbdproj project file: show its renames and comments")
+    df = sub.add_parser("diff", help="compare two builds of a program: procedures, forms, strings, bytes")
+    df.add_argument("file", help="the old build")
+    df.add_argument("new", help="the new build")
+    df.add_argument("--brief", action="store_true", help="list what changed, without the source diffs")
     det = sub.add_parser("detect", help="tell whether a program is packed or protected, and what compiled it")
     det.add_argument("file")
     rs = sub.add_parser("resources", help="list the program's resources, or save them to a folder")
@@ -89,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
                   "(its SHA-256 differs); renames may not fit", file=sys.stderr)
     if args.cmd == "detect":
         return _detect(args.file)
+    if args.cmd == "diff":
+        return _diff(args.file, args.new, args.brief)
     try:
         project = open_file(args.file)
     except NotVBError as exc:
@@ -363,3 +369,17 @@ def _explain_not_vb(path: str) -> None:
         return
     if report.packed or report.compiler:
         print(report.text(), file=sys.stderr)
+
+
+def _diff(old_path: str, new_path: str, brief: bool) -> int:
+    """Exit code 0: the same, 1: different, 2: error (like diff)."""
+    from .diff import diff_projects
+
+    try:
+        old, new = open_file(old_path), open_file(new_path)
+    except (OSError, PEError, NotVBError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    report = diff_projects(old, new)
+    print(report.text(unified=not brief))
+    return 0 if report.identical else 1

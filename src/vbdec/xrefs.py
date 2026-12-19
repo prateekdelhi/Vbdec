@@ -333,8 +333,16 @@ class XrefIndex:
         for pr in self.procs:
             if pr.kind == "pcode" and pr.body_start <= address < pr.body_start + pr.body_size:
                 return pr
-            if address in self.info.get(id(pr), _ProcInfo()).addresses:
+            if self.line_at(pr, address) is not None:
                 return pr
+        return None
+
+    def line_at(self, proc: Procedure, address: int):
+        """The code row of ``proc`` that holds ``address`` (also inside an instruction)."""
+        self.build()
+        for ln in self.info.get(id(proc), _ProcInfo()).lines:
+            if ln.address <= address < ln.address + max(1, len(ln.raw)):
+                return ln
         return None
 
     def source(self, proc: Procedure) -> str:

@@ -61,6 +61,7 @@ from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
 from .patchpanel import PatchController
+from .diffpanel import DiffController
 from .projectpanel import ProjectController
 from .resourcepanel import ResourceController
 from .xrefpanel import XrefController
@@ -291,6 +292,7 @@ class MainWindow(QMainWindow):
         self.xrefs = XrefController(self)
         self.project_ctl = ProjectController(self)
         self.resources = ResourceController(self)
+        self.compare = DiffController(self)
         self.set_theme(self.theme_name)
 
     # ---- theme -------------------------------------------------------------------
@@ -457,6 +459,7 @@ class MainWindow(QMainWindow):
         self.patch.project_loaded()
         self.xrefs.project_loaded()
         self.resources.project_loaded()
+        self.compare.project_loaded()
         self._populate_tree()
         self.project_ctl.loaded(path, ws)
 
