@@ -364,6 +364,7 @@ def _attach_form(project: VBProject, i: int, entry: GuiTableEntry) -> None:
         return
     try:
         form = read_form(project.image, entry.lp_form_data)
+        form.gui_entry_va = entry.address
     except (FormError, PEError, StructError) as exc:
         project.warnings.append(f"form #{i}: {exc}")
         return

@@ -57,6 +57,7 @@ from ..vb6.project import NotVBError, VBObject, VBProject, open_file
 from ..vb6.source import procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
+from .patchpanel import PatchController
 
 ROLE = Qt.ItemDataRole.UserRole
 TWIPS_PER_PIXEL = 15
@@ -272,6 +273,7 @@ class MainWindow(QMainWindow):
             vm.addAction(act)
         self.statusBar().showMessage("Ready")
         self.debug = DebugController(self)
+        self.patch = PatchController(self)
         self.set_theme(self.theme_name)
 
     # ---- theme -------------------------------------------------------------------
@@ -399,6 +401,7 @@ class MainWindow(QMainWindow):
         self._asm_lines.clear()
         self.current_ip = None
         self.debug.project_loaded()
+        self.patch.project_loaded()
         self._populate_tree()
 
     def _populate_tree(self) -> None:
@@ -468,7 +471,9 @@ class MainWindow(QMainWindow):
 
     def _proc_lines(self, pr: Procedure):
         if pr.address not in self._asm_lines:
-            if pr.kind == "native" and self.debug.session:
+            if pr.kind == "native" and self.patch.preview is not None:
+                self._asm_lines[pr.address] = self.patch.preview.procedure(pr.address)
+            elif pr.kind == "native" and self.debug.session:
                 self._asm_lines[pr.address] = self.debug.session.lines(pr)
             else:
                 self._asm_lines[pr.address] = hexdump(self.project.image, pr.body_start, pr.body_size)
@@ -489,13 +494,15 @@ class MainWindow(QMainWindow):
             out.append("; P-Code bytes (the P-Code disassembler comes in the next phase)")
         target_line = None
         focus = focus if focus is not None else self.current_ip
+        patched = self.patch.patched_addresses()
         for ln in lines:
             if ln.label:
                 out.append(f"   loc_{ln.address:08X}:")
             mark = "=>" if ln.address == self.current_ip else ("● " if ln.address in bps else "  ")
             if ln.address == focus:
                 target_line = len(out)
-            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text()}")
+            edited = "   ✎ patched" if ln.address in patched else ""
+            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text()}{edited}")
         bar = self.asm.verticalScrollBar().value()
         self.asm.setPlainText("\n".join(out))
         if target_line is not None:
@@ -611,11 +618,14 @@ class MainWindow(QMainWindow):
             self._show_proc(pr)
             if self.tabs.currentWidget() not in (self.source, self.asm, self.fields, self.cs_pane):
                 self.tabs.setCurrentWidget(self.source)
+        self.fields.blockSignals(True)
         self.fields.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.fields.setItem(r, 0, QTableWidgetItem(k))
             self.fields.setItem(r, 1, QTableWidgetItem(_fmt(v)))
+        self.fields.blockSignals(False)
         self.fields.resizeColumnToContents(0)
+        self.patch.decorate_details(*(obj if kind == "formctl" else (None, None)))
 
 
 def run(path: str | None = None) -> int:

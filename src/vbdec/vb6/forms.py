@@ -75,6 +75,8 @@ class FormProperty:
     kind: str
     value: Any
     frx: FrxItem | None = None
+    va: int | None = None  # where the encoded value sits in the image (for patching)
+    size: int = 0  # encoded size in bytes
 
 
 @dataclass
@@ -120,6 +122,8 @@ class FormData:
     frx: list[FrxItem]
     header: GuiObjectInfo
     warnings: list[str] = field(default_factory=list)
+    form_va: int = 0  # GuiObjectInfo header; the control stream follows it
+    gui_entry_va: int = 0  # GuiTable entry that points at form_va
 
     @property
     def frx_bytes(self) -> bytes:
@@ -256,6 +260,7 @@ def _parse_properties(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -
             if ctl.prop("Style") == 2:  # drop-down list: no text stored
                 continue
             kind = STR
+        value_va = r.va
         try:
             value, item = _read_value(r, kind, frx)
         except FormError:
@@ -272,11 +277,12 @@ def _parse_properties(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -
             if value & 0x20:
                 ctl.properties.append(FormProperty("AutoRedraw", BOOL, True))
             continue
+        size = r.va - value_va
         if isinstance(value, dict):  # composite (position, client area, scale)
             for k, v in value.items():
                 if k == "ScaleMode" and v == 1:
                     continue  # twips: the default, VB does not write it
-                ctl.properties.append(FormProperty(k, kind, v))
+                ctl.properties.append(FormProperty(k, kind, v, None, value_va, size))
             continue
         if kind == STR and isinstance(value, str) and ("\r" in value or "\n" in value):
             # A .frm line cannot hold line breaks: VB keeps such text in the .frx,
@@ -292,7 +298,7 @@ def _parse_properties(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -
         if name.startswith("<"):
             ctl.markers.add(name)
             continue
-        ctl.properties.append(FormProperty(name, kind, value, item))
+        ctl.properties.append(FormProperty(name, kind, value, item, value_va, size))
 
 
 OCX_SIGNATURE = b"\x21\x43\x34\x12"  # 0x12344321
@@ -447,4 +453,4 @@ def read_form(img: PEImage, form_va: int) -> FormData:
     except PEError as exc:
         raise FormError(str(exc)) from exc
     root, frx, warnings = parse_form_stream(data, start)
-    return FormData(root=root, frx=frx, header=hdr, warnings=warnings)
+    return FormData(root=root, frx=frx, header=hdr, warnings=warnings, form_va=form_va)

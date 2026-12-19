@@ -34,6 +34,15 @@ decompiler's output and on real `.frm`/`.bas`/`.cls` files
 (**File > Convert VB source file to C#**). The three sample programs, converted
 with their original code, compile with the .NET 8 C# compiler.
 
+**Edit and save as a new EXE:** change control properties (double-click a
+value in **Details**: captions, text, position, size, colours, enabled,
+visible, timer interval, ...), string literals (**Strings** tab) and code
+(**Patch** menu on the Assembly tab: patch bytes, NOP, invert or force a
+jump). **Patch > Save as new EXE** writes `Program_patched.exe`; the original
+file is never overwritten. Text that grows moves to a new `.vbdec` section and
+every pointer to it is updated. Only patch programs you own or are allowed to
+modify.
+
 Roadmap:
 
 | Phase | Scope |
@@ -105,6 +114,7 @@ src/vbdec/
   vb6/formprops.py   control type codes and property opcode table
   vb6/frm.py         .frm/.frx writer
   export.py          project export
+  patch.py           edits to a compiled program, saved as a new EXE
   convert/           VB6 -> C#: parser, statement/expression translator,
                      WinForms designer writer, project (.csproj) export
   debugger/          live debugger: Win32 engine, VB value reader,
@@ -114,6 +124,7 @@ src/vbdec/
   cli.py             command-line entry point
   gui/app.py         PySide6 main window
   gui/csharp_view.py side-by-side VB | C# tab
+  gui/patchpanel.py  editing: Details/Strings editing, Patch menu, Patches tab
 tests/
   vbbuilder.py       builds synthetic VB6-style PE files for tests
 ```
