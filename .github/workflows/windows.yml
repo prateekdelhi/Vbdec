@@ -64,4 +64,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: gh release create "${{ github.ref_name }}" vbdec-windows-x64.zip --title "vbdec ${{ github.ref_name }}" --notes "Windows build: vbdec.exe (GUI) and vbdec-cli.exe (command line). Unzip and run; no installation needed."
+        run: |
+          gh release create "${{ github.ref_name }}" vbdec-windows-x64.zip --title "vbdec ${{ github.ref_name }}" --notes "Windows build - vbdec.exe (GUI) and vbdec-cli.exe (command line). Unzip and run, no installation needed."
