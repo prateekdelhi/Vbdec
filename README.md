@@ -75,6 +75,20 @@ wildcards, or text stored as ANSI or UTF-16. **Search > All procedures,
 strings, APIs and members** lists everything the program refers to with its
 reference count.
 
+**Project files (`.vbdproj`):** your work on a program, kept in a file
+next to it. **Edit > Rename** (**N**) renames a procedure (`Proc_0_93` ->
+`RestartTimer`) or a variable under the cursor: locals such as `var_8C` and
+`p1` in their procedure, fields (`m_34`) and public variables in their object,
+module variables (`g_41F40C`) everywhere. **;** adds a comment to an
+Assembly line, **Ctrl+;** to a procedure. Renames show up in the tree, the
+Source, Assembly and C# tabs and in exports; string literals are never
+touched. **File > Save project** (**Ctrl+S**) writes the renames, comments,
+the patches made so far and the type library path to a JSON file that names
+the program by relative path and SHA-256; opening the `.vbdproj` (or a
+program with a matching `.vbdproj` beside it) restores everything. The CLI
+reads it too: `vbdec decompile my.vbdproj`, `vbdec export Program.exe -o out
+--project my.vbdproj`.
+
 **C# conversion:** the **C#** tab shows the Visual Basic code and its C#
 translation side by side, scrolled together. Forms become WinForms classes
 (`Form.Designer.cs` with every control, menu, position and event wired up),
@@ -121,6 +135,7 @@ vbdec convert Form1.frm         # translate VB6 source to C#
 vbdec decompile Program.exe     # reconstructed VB source (native or P-Code)
 vbdec decompile Program.exe cmdOK  # only procedures whose name contains cmdOK
 vbdec disasm Program.exe cmdOK  # annotated x86 or P-Code of matching procedures
+vbdec decompile Program.vbdproj  # with the renames and comments of a project file
 vbdec xrefs Program.exe isRegKey  # every place that refers to isRegKey
 vbdec xrefs Program.exe           # everything referred to, with counts
 vbdec xrefs Program.exe --from cmdCopy_Click  # what a procedure uses, who calls it
@@ -187,6 +202,8 @@ src/vbdec/
                      frame/locals analysis, watch expressions, session
   gui/debugpanel.py  debugger menu, toolbar and panels
   xrefs.py           cross-reference index, text and byte search
+  workspace.py       project files: renames, comments, saved patches
+  gui/projectpanel.py  Edit menu (rename, comment), Save project
   gui/xrefpanel.py   Search menu and References tab
   report.py          text + JSON output
   cli.py             command-line entry point

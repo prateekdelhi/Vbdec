@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("file")
     exp.add_argument("-o", "--out", required=True, help="output folder")
     exp.add_argument("--csharp", action="store_true", help="write a C# WinForms project instead")
+    exp.add_argument("--project", help="a .vbdproj project file: its renames and comments go into the code")
     conv = sub.add_parser("convert", help="translate a VB6 source file (.frm/.bas/.cls) to C#")
     conv.add_argument("file")
     dis = sub.add_parser("disasm", help="print the annotated assembly (or P-Code) of procedures")
@@ -31,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     dec.add_argument("file")
     dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
+    dec.add_argument("--project", help="a .vbdproj project file: show its renames and comments")
     xr = sub.add_parser("xrefs", help="list what refers to a procedure, string, API, member or variable")
     xr.add_argument("file")
     xr.add_argument("name", nargs="?", default="",
@@ -66,6 +68,20 @@ def main(argv: list[str] | None = None) -> int:
 
         return run(args.file)
 
+    ws = None
+    if args.file.lower().endswith(".vbdproj") or getattr(args, "project", None):
+        from .workspace import Workspace, WorkspaceError
+
+        try:
+            ws = Workspace.load(args.project or args.file)
+        except WorkspaceError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if args.file.lower().endswith(".vbdproj"):
+            args.file = ws.exe
+        if not ws.matches(args.file):
+            print(f"warning: {args.file} is not the program this project was made for "
+                  "(its SHA-256 differs); renames may not fit", file=sys.stderr)
     try:
         project = open_file(args.file)
     except (OSError, PEError, NotVBError) as exc:
@@ -77,7 +93,9 @@ def main(argv: list[str] | None = None) -> int:
         from .vb6.source import SourceBuilder, object_sources
 
         procs = collect_procedures(project)
-        sources = object_sources(SourceBuilder(project, procs))
+        builder = SourceBuilder(project, procs)
+        builder.workspace = ws
+        sources = object_sources(builder)
         if args.csharp:
             from .convert.project import export_csharp
 
@@ -90,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "disasm":
         return _disasm(project, args.name, args.typelib)
     if args.cmd == "decompile":
-        return _decompile(project, args.name, args.typelib)
+        return _decompile(project, args.name, args.typelib or (ws.typelib if ws else None), ws)
     if args.cmd == "xrefs":
         return _xrefs(project, args.name, args.kind, args.from_proc)
     if args.cmd == "search":
@@ -102,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _decompile(project, name: str, typelib: str | None) -> int:
+def _decompile(project, name: str, typelib: str | None, ws=None) -> int:
     from .vb6.members import MemberTables
     from .vb6.procedures import collect_procedures
     from .vb6.source import SourceBuilder
@@ -112,9 +130,11 @@ def _decompile(project, name: str, typelib: str | None) -> int:
         tables.add_typelib(typelib)
     procs = collect_procedures(project)
     builder = SourceBuilder(project, procs, tables)
+    builder.workspace = ws
     shown = 0
     for obj in project.objects:
-        chosen = [p for p in builder.object_procedures(obj) if name.lower() in p.qualified_name.lower()]
+        chosen = [p for p in builder.object_procedures(obj) if name.lower() in p.qualified_name.lower()
+                  or (ws is not None and name and name.lower() in f"{obj.name}.{ws.proc_name(p)}".lower())]
         if not chosen:
             continue
         print(f"' ===== {obj.name} =====")

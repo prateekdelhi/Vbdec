@@ -270,6 +270,12 @@ class PatchController:
             e.kind == "bytes" for e in self.patcher.edits) else None
         self.win._asm_lines.clear()
 
+    def reload(self) -> None:
+        """Show edits recorded from outside (a project file's saved patches)."""
+        self._rebuild_preview()
+        self._refresh_list()
+        self._fill_strings()
+
     def patched_addresses(self) -> set[int]:
         out: set[int] = set()
         for e in (self.patcher.edits if self.patcher else []):

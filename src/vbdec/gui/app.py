@@ -6,6 +6,7 @@ Form source, C# (VB and its C# translation side by side) and raw Details.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from typing import Any
@@ -60,6 +61,7 @@ from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
 from .patchpanel import PatchController
+from .projectpanel import ProjectController
 from .xrefpanel import XrefController
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -286,6 +288,7 @@ class MainWindow(QMainWindow):
         self.debug = DebugController(self)
         self.patch = PatchController(self)
         self.xrefs = XrefController(self)
+        self.project_ctl = ProjectController(self)
         self.set_theme(self.theme_name)
 
     # ---- theme -------------------------------------------------------------------
@@ -314,7 +317,8 @@ class MainWindow(QMainWindow):
     # ---- loading -----------------------------------------------------------------
     def _open_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open VB binary", "", "VB binaries (*.exe *.dll *.ocx);;All files (*)"
+            self, "Open VB binary or vbdec project", "",
+            "VB binaries and projects (*.exe *.dll *.ocx *.vbdproj);;vbdec projects (*.vbdproj);;All files (*)"
         )
         if path:
             self.load(path)
@@ -372,11 +376,11 @@ class MainWindow(QMainWindow):
             return
         vb = procedure_source(pr, self.sources)
         try:
-            cs = self.cs_conv.module(pr.obj.name).procedure_source(pr.name)
+            ws = self.project_ctl.ws
+            cs = self.cs_conv.module(pr.obj.name).procedure_source(ws.proc_name(pr) if ws else pr.name)
         except Exception as exc:  # the translation must never break browsing
             cs = f"// could not translate: {exc}\n"
-        note = "" if pr.kind == "native" else "P-Code bodies are translated once P-Code decompilation lands."
-        self.cs_pane.show_code(vb, cs, f"Visual Basic  ({pr.qualified_name})", "C#", note)
+        self.cs_pane.show_code(vb, cs, f"Visual Basic  ({pr.qualified_name})", "C#")
 
     def _show_cs_for_object(self, obj: VBObject) -> None:
         if self.cs_conv is None:
@@ -398,6 +402,27 @@ class MainWindow(QMainWindow):
         self.cs_pane.show_code("\n".join(vb_parts), cs, f"Visual Basic  ({obj.name})", "C#  (WinForms)")
 
     def load(self, path: str) -> None:
+        from ..workspace import EXTENSION, Workspace, WorkspaceError
+
+        if self.project is not None and not self.project_ctl.maybe_save():
+            return
+        ws = None
+        if path.lower().endswith(EXTENSION):
+            try:
+                ws = Workspace.load(path)
+            except WorkspaceError as exc:
+                QMessageBox.critical(self, "Cannot open project", str(exc))
+                return
+            path = ws.exe
+            if not os.path.exists(path):
+                QMessageBox.critical(self, "Cannot open project", f"The program {path} is not there any more.")
+                return
+            if not ws.matches(path):
+                QMessageBox.warning(self, "Different program",
+                                    f"{path} has changed since this project was saved. Renames and "
+                                    "patches may not fit.")
+            if ws.typelib and os.path.exists(ws.typelib):
+                self.typelib_path = ws.typelib
         try:
             self.project = open_file(path)
         except (OSError, PEError, NotVBError) as exc:
@@ -420,6 +445,7 @@ class MainWindow(QMainWindow):
         self.patch.project_loaded()
         self.xrefs.project_loaded()
         self._populate_tree()
+        self.project_ctl.loaded(path, ws)
 
     def _populate_tree(self) -> None:
         p = self.project
@@ -481,7 +507,9 @@ class MainWindow(QMainWindow):
     # ---- views ---------------------------------------------------------------------
     def _show_proc(self, pr: Procedure) -> None:
         self._current_proc = pr
-        self.title.setText(f"RECONSTRUCTED SOURCE   {pr.qualified_name}")
+        ws = self.project_ctl.ws
+        name = f"{pr.obj.name}.{ws.proc_name(pr)}" if ws else pr.qualified_name
+        self.title.setText(f"RECONSTRUCTED SOURCE   {name}")
         self.source.setPlainText(procedure_source(pr, self.sources))
         self._show_cs_for_proc(pr)
         self.refresh_assembly()
@@ -535,6 +563,12 @@ class MainWindow(QMainWindow):
             self.sources = SourceBuilder(p, self.procs, resolver=self.calls)
         except Exception as exc:  # the Source tab then shows declarations only
             self.statusBar().showMessage(f"Procedures are not decompiled: {exc}")
+        if self.sources is not None and getattr(self, "project_ctl", None) is not None:
+            self.sources.workspace = self.project_ctl.ws
+        self.rebuild_csharp()
+
+    def rebuild_csharp(self) -> None:
+        p = self.project
         try:
             self.cs_conv = ProjectConverter(p, decompiled_sources(p, self.procs, self.sources))
         except Exception:  # never block loading on the translator
@@ -587,6 +621,7 @@ class MainWindow(QMainWindow):
         focus = focus if focus is not None else self.current_ip
         patched = self.patch.patched_addresses()
         notes = self.call_notes(pr, lines)
+        ws = self.project_ctl.ws
         for ln in lines:
             if ln.label:
                 out.append(f"   loc_{ln.address:08X}:")
@@ -594,7 +629,12 @@ class MainWindow(QMainWindow):
             if ln.address == focus:
                 target_line = len(out)
             edited = "   ✎ patched" if ln.address in patched else ""
-            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text(note.text if (note := notes.get(ln.address)) and note.shown else '')}{edited}")
+            text = ln.text(note.text if (note := notes.get(ln.address)) and note.shown else '')
+            if ws is not None:
+                text = ws.apply(text, self.procs, pr)
+                if c := ws.comment(ln.address):
+                    text = f"{text}   // {c}"
+            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {text}{edited}")
         bar = self.asm.verticalScrollBar().value()
         self.asm.setPlainText("\n".join(out))
         if target_line is not None:
@@ -718,6 +758,13 @@ class MainWindow(QMainWindow):
         self.fields.blockSignals(False)
         self.fields.resizeColumnToContents(0)
         self.patch.decorate_details(*(obj if kind == "formctl" else (None, None)))
+
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt name)
+        if self.project is not None and not self.project_ctl.maybe_save():
+            event.ignore()
+            return
+        super().closeEvent(event)
 
 
 def run(path: str | None = None) -> int:

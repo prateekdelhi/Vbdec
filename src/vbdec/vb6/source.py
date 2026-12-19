@@ -47,8 +47,16 @@ class SourceBuilder:
 
             self.pcode = PCodeDecompiler(project, procs, tables, resolver)
         self._cache: dict[int, str] = {}
+        self.workspace = None  # vbdec.workspace.Workspace: renames and comments, applied on output
 
     def procedure(self, proc: Procedure) -> str:
+        text = self.raw_procedure(proc)
+        if self.workspace is not None:
+            text = self.workspace.apply_procedure(text, proc, self.procs)
+        return text
+
+    def raw_procedure(self, proc: Procedure) -> str:
+        """The decompiler's output, without renames."""
         if proc.address not in self._cache:
             if proc.kind == "native" and self.native is not None:
                 text = self.native.decompile(proc)
@@ -67,8 +75,11 @@ class SourceBuilder:
         """Module-level declarations followed by every procedure of ``obj``."""
         texts = [self.procedure(p) for p in self.object_procedures(obj)]
         head = [f"Public {v.name}" + (f" As {v.type_name}" if v.type_name else "") for v in obj.public_vars]
-        fields = sorted(set(re.findall(r"\bm_[0-9A-F]+\b", "\n".join(texts))), key=lambda n: int(n[2:], 16))
+        fields = sorted(set(re.findall(r"\bm_[0-9A-F]+\b", "\n".join(self.raw_procedure(p) for p in self.object_procedures(obj)))),
+                        key=lambda n: int(n[2:], 16))
         head += [f"Private {name}" for name in fields]
+        if self.workspace is not None:
+            head = [self.workspace.apply(h, self.procs, obj_name=obj.name) for h in head]
         parts = (["\n".join(head) + "\n"] if head else []) + texts
         return "\n".join(parts)
 
