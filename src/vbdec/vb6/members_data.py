@@ -55,10 +55,38 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
         0x2A4: ("Move", "method"),
         0x2B0: ("Show", "method"),
     },
+    # measured on the visualbasic-rs fixtures (ocx Knob / KnobPage, forms Gauge)
+    "UserControl": {
+        0xE4: ("CurrentX", "let"),
+        0xEC: ("CurrentY", "let"),
+        0x100: ("ScaleWidth", "get"),
+        0x108: ("ScaleHeight", "get"),
+        0x35C: ("Cls", "method"),
+        0x360: ("Line", "method"),
+        0x338: ("Refresh", "method"),
+        0x390: ("PropertyChanged", "method"),
+    },
+    "PropertyPage": {
+        0x54: ("Caption", "let"),
+        0x2A0: ("SelectedControls", "get"),
+        0x2AC: ("Changed", "let"),
+    },
+    # the object a form returns for a control array (recorded under the all-zero IID)
+    "ControlArray": {
+        0x40: ("Item", "get"),
+        0x44: ("LBound", "get"),
+        0x48: ("UBound", "get"),
+        0x4C: ("Count", "get"),
+    },
+    "SelectedControls": {
+        0x1C: ("Count", "get"),
+        0x20: ("Item", "get"),
+    },
     "Label": {
         0x50: ("Caption", "get"),
         0x54: ("Caption", "let"),
         0x80: ("Width", "get"),
+        0x84: ("Width", "let"),
     },
     "CommandButton": {
         0x68: ("Left", "get"),
@@ -155,7 +183,9 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
 OBJECT_RETURNS: dict[tuple[str, int], str] = {
     ("Global", 0x14): "App",
     ("Global", 0x1C): "Clipboard",
+    ("PropertyPage", 0x2A0): "SelectedControls",
 }
 
 # Properties whose -1/0 values read better as True/False.
-BOOLEAN_PROPS = {"Enabled", "Visible", "Checked", "Selected", "Locked", "TabStop", "Cancel", "Default"}
+BOOLEAN_PROPS = {"Enabled", "Visible", "Checked", "Selected", "Locked", "TabStop", "Cancel", "Default",
+                 "Changed", "AutoRedraw"}

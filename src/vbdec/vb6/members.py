@@ -10,6 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 FORM_VTABLE_SIZE = 0x2F8  # size of the _Form interface; control accessors follow
+# Size of each designer's built-in interface (cbSizeVft in VB6.OLB): its 256 control
+# accessors follow, then the object's own methods (0x6F8 for a Form, 0x7A4 for a UserControl).
+DESIGNER_VTABLE_SIZE = {"Form": 0x2F8, "MDIForm": 0x2F8, "UserControl": 0x3A4, "UserDocument": 0x370,
+                        "PropertyPage": 0x310}
 
 
 def _short(name: str) -> str:

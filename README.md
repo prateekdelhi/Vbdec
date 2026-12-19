@@ -119,6 +119,21 @@ with the same layout it also lists every differing byte range and the
 procedure it is in; double-click one to jump to it. `vbdec diff` exits with 0
 when the programs are the same and 1 when they differ.
 
+**UserControls, OCX and ActiveX projects:** UserControls, property pages and
+user documents are recognised in EXEs, OCXs and DLLs and get their own tree
+groups. In P-Code the decompiler names the designer's own members
+(`UserControl.Refresh`, `ScaleWidth`, `PropertyChanged "Value"`,
+`Changed = True`, `SelectedControls(0)`, `Line (x1, y1)-(x2, y2), color, BF`),
+control-array members (`Knob2(Index).Zero`, `Knob2.Count`), and `Class_`/
+`UserControl_` events. Public events come from the component's type library:
+`Public Event Turned(ByVal Position, ByVal Delta)`, `RaiseEvent Turned(...)`,
+and a hosted control's handlers get their real names and parameters
+(`Knob1_Turned(Position, Delta)`). Export writes `.ctl`/`.ctx`, `.pag`/`.pgx`
+and `.dob`/`.dox`, classes with their instancing attributes (`VB_Exposed`,
+`VB_Creatable`, `VB_GlobalNameSpace`), and a `.vbp` with the right project
+type (Exe, OleExe, OleDll or Control). Form properties also cover `Tag` and
+user-defined scales (`ScaleLeft`/`ScaleTop`/`ScaleWidth`/`ScaleHeight`).
+
 **C# conversion:** the **C#** tab shows the Visual Basic code and its C#
 translation side by side, scrolled together. Forms become WinForms classes
 (`Form.Designer.cs` with every control, menu, position and event wired up),
@@ -274,7 +289,10 @@ version 0.2.1, Apache License 2.0 (copy in
 `src/vbdec/data/LICENSE-visualbasic-rs.txt`). vbdec corrects some entries in
 `native/runtime.py`. The P-Code opcode table (`src/vbdec/data/pcode_opcodes.csv`)
 and the P-Code test programs in `tests/samples/pcode` (with their sources) come
-from the same project, Copyright ATRAPS LLC, Apache License 2.0; see
+from the same project, as do the event slot table
+(`src/vbdec/data/vb6_events.csv`) and the runtime control property table
+(`src/vbdec/data/vb6_control_properties.csv`, used for opcodes not measured on
+real forms), Copyright ATRAPS LLC, Apache License 2.0; see
 `src/vbdec/data/NOTICE-visualbasic-rs.txt` and `tests/samples/pcode/NOTICE`.
 
 Only analyse binaries you own or are authorised to reverse engineer.

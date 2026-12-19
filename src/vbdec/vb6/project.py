@@ -430,6 +430,10 @@ def _attach_form(project: VBProject, i: int, entry: GuiTableEntry) -> None:
         project.warnings.append(f"form #{i} ({form.root.name}): no matching object")
         return
     target.form = form
+    # PropertyPage and UserDocument share an object type; the designer's own type tells them apart
+    designer = {20: "MDIForm", 40: "UserControl", 41: "PropertyPage", 42: "UserDocument"}.get(form.root.ctype)
+    if designer and target.kind in ("Form", "UserControl", "UserDocument", "PropertyPage"):
+        target.kind = designer if designer != "MDIForm" else target.kind
     project.warnings += [f"{target.name}: {w}" for w in form.warnings]
 
 

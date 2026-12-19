@@ -5,7 +5,8 @@ import struct
 from dataclasses import dataclass
 
 from ..pe import PEError, PEImage
-from .events import event_name
+from .components import event_names as event_names_of
+from .events import event_name, hosted_event
 from .formprops import CTYPE_FORM
 from .project import VBObject, VBProject
 
@@ -67,10 +68,26 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
             ctypes[obj.form.root.name] = CTYPE_FORM
         event_names: dict[int, str] = {}
         native_events: list[tuple[str, int]] = []
+        prog_ids: dict[str, str] = {}
+        if obj.form:
+            prog_ids = {c.name: c.prog_id or "" for c in obj.form.root.walk()}
+        own_objects = {o.name.lower() for o in project.objects}
         for c in obj.controls:
-            ctype = CTYPE_FORM if c.name == "Form" else ctypes.get(c.name)
+            if c.name == "Form":
+                ctype = obj.form.root.ctype if obj.form else CTYPE_FORM
+            elif c.name in ("Class", "UserControl", "PropertyPage", "UserDocument", "MDIForm"):
+                ctype = c.name
+            else:
+                ctype = ctypes.get(c.name)
+            hosted = None  # one of the project's own UserControls placed here
+            pid = prog_ids.get(c.name, "")
+            if pid and pid.rsplit(".", 1)[-1].lower() in own_objects:
+                hosted = event_names_of(project, pid.rsplit(".", 1)[-1])
             for h in c.handlers:
-                ev = event_name(ctype, h.index, c.event_count)
+                if hosted is not None:
+                    ev = hosted_event(hosted, h.index)
+                else:
+                    ev = event_name(ctype, h.index, c.event_count)
                 label = f"{c.name}_{ev}" if ev else f"{c.name}_Event{h.index}"
                 if h.method_index is not None:
                     event_names.setdefault(h.method_index, label)

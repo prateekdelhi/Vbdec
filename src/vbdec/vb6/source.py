@@ -74,7 +74,10 @@ class SourceBuilder:
     def object_code(self, obj) -> str:
         """Module-level declarations followed by every procedure of ``obj``."""
         texts = [self.procedure(p) for p in self.object_procedures(obj)]
+        from .components import event_declarations
+
         head = [f"Public {v.name}" + (f" As {v.type_name}" if v.type_name else "") for v in obj.public_vars]
+        head += event_declarations(self.project, obj.name)
         fields = sorted(set(re.findall(r"\bm_[0-9A-F]+\b", "\n".join(self.raw_procedure(p) for p in self.object_procedures(obj)))),
                         key=lambda n: int(n[2:], 16))
         head += [f"Private {name}" for name in fields]

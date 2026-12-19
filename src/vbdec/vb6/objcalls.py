@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from ..pe import PEError
-from .members import FORM_VTABLE_SIZE, MemberTables
+from .members import DESIGNER_VTABLE_SIZE, FORM_VTABLE_SIZE, MemberTables
 from .procedures import Procedure, method_links
 from .project import VBObject, VBProject
 
@@ -93,6 +93,7 @@ class ObjectLayout:
     variables: dict[int, tuple[str, str]] = field(default_factory=dict)  # vtable offset -> (name, get/let)
     method_base: int = 0
     base_iface: str = "Form"
+    controls_end: int = 0x6F8  # control accessors are below this offset
 
 
 @dataclass
@@ -184,8 +185,10 @@ class ObjectCallResolver:
         return out
 
     def _layout(self, obj: VBObject, procs: list[Procedure]) -> ObjectLayout:
-        kind = "Form" if obj.form is not None else obj.kind
-        lay = ObjectLayout(obj, kind, base_iface="Form" if kind == "Form" else "")
+        kind = obj.kind if obj.kind in DESIGNER_VTABLE_SIZE else "Form" if obj.form is not None else obj.kind
+        lay = ObjectLayout(obj, kind, base_iface=kind if kind in DESIGNER_VTABLE_SIZE else "")
+        size = DESIGNER_VTABLE_SIZE.get(kind, FORM_VTABLE_SIZE)
+        lay.controls_end = size + 4 * CONTROL_SLOTS
         types = {}
         if obj.form is not None:
             for c in obj.form.root.walk():
@@ -194,7 +197,7 @@ class ObjectCallResolver:
         for c in obj.controls:
             ctype = types.get(c.name.lower(), "")
             if c.info.index != 0xFFFF:
-                lay.controls[FORM_VTABLE_SIZE + 4 * c.info.index] = (c.name, ctype)
+                lay.controls[size + 4 * c.info.index] = (c.name, ctype)
                 used.add(c.info.index)
             guid = _guid(self.img, c.info.lp_guid) if c.info.lp_guid else None
             if guid and ctype:
@@ -207,7 +210,7 @@ class ObjectCallResolver:
                        and c.array_index is None]
             free = [i for i in range(1, max(used) + len(missing) + 1) if i not in used]
             for c, i in zip(missing, free):
-                lay.controls[FORM_VTABLE_SIZE + 4 * i] = (c.name, c.type_name.split(".")[-1])
+                lay.controls[size + 4 * i] = (c.name, c.type_name.split(".")[-1])
         links = method_links(self.img, obj) if self.project.is_native else []
         skip = max(len(links) - len(obj.methods), 0)
         lay.method_base = self._method_base(obj, kind, skip)
@@ -234,8 +237,8 @@ class ObjectCallResolver:
 
         Forms: after the _Form members and 256 control accessors (0x6F8). Otherwise
         derived from a public function descriptor (its vtable offset is stored)."""
-        if kind == "Form":
-            return FORM_VTABLE_SIZE + 4 * CONTROL_SLOTS
+        if kind in DESIGNER_VTABLE_SIZE:
+            return DESIGNER_VTABLE_SIZE[kind] + 4 * CONTROL_SLOTS
         po = obj.info.lp_private_object if obj.info else 0
         if po:
             try:
@@ -275,7 +278,8 @@ class ObjectCallResolver:
     def _new2_ref(self, desc: int) -> ObjRef:
         other = self.by_info.get(desc)
         if other is not None:
-            return ObjRef("obj", other.name, "Form" if other.form is not None else "", owner=other.name)
+            iface = other.kind if other.kind in DESIGNER_VTABLE_SIZE else "Form" if other.form is not None else ""
+            return ObjRef("obj", other.name, iface, owner=other.name)
         return ObjRef("obj", "Global", "Global")
 
     # ---- analysis ------------------------------------------------------------------------

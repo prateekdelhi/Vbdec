@@ -20,6 +20,7 @@ I32 = "i32"
 COLOR = "color"      # u32 OLE_COLOR
 SINGLE = "single"
 STR = "str"          # u16 len, text, NUL
+WSTR = "wstr"        # u16 length in characters, UTF-16 text (Tag)
 POS = "pos"          # Left/Top/Width/Height: 4 x i16, or 0x8000 escape + 4 x i32
 FONT = "font"
 PICTURE = "picture"  # u32 len (-1 = none) + blob; goes to the .frx
@@ -184,6 +185,54 @@ PROPERTY_TABLE: dict[int, dict[int, tuple[str, str]]] = {
         8: ("Shortcut", U16),
     },
 }
+
+
+_SER_KINDS = {1: STR, 2: I16, 3: I32, 4: BOOL, 5: COLOR, 6: U8, 7: SINGLE, 13: WSTR, 20: FONT, 21: PICTURE}
+_FORM_LIKE = {13, 20, 40, 41, 42}  # Form, MDIForm and the other designers
+
+
+def _runtime_table(cname: str) -> dict[int, tuple[str, str]]:
+    """Opcodes from the runtime's property descriptor tables (``data/vb6_control_properties.csv``,
+    from the visualbasic-rs project, Apache License 2.0): index -> (name, payload kind) for
+    the serialised properties whose payload width follows from their type."""
+    import csv
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), "..", "data", "vb6_control_properties.csv")
+    out: dict[int, tuple[str, str]] = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for row in csv.DictReader(ln for ln in fh if not ln.startswith("#")):
+                if row["control_type"] != cname or row["status"] != "active" or row["name"] in ("_", "Name"):
+                    continue
+                idx, ser, cb = int(row["index"]), int(row["ser_type"]), int(row["callback_bytes"])
+                if row["name"] == "Bounds":
+                    out[idx] = ("<pos>", POS)
+                elif row["name"] == "ClientSize":
+                    out[idx] = ("<client>", CLIENT)
+                elif row["name"] == "ScaleMode" and cb:
+                    out[idx] = ("ScaleMode", SCALEMODE)
+                elif ser in _SER_KINDS:
+                    out[idx] = (row["name"], _SER_KINDS[ser])
+    except OSError:
+        return {}
+    return out
+
+
+def _complete_tables() -> None:
+    """Measured opcodes win; the runtime's tables fill in the rest (UserControl,
+    PropertyPage and UserDocument come only from there)."""
+    for ctype, cname in CONTROL_TYPES.items():
+        table = _runtime_table(cname)
+        if not table:
+            continue
+        if ctype in _FORM_LIKE:
+            table[0] = ("<flags>", FLAGS)
+        table.update(PROPERTY_TABLE.get(ctype, {}))
+        PROPERTY_TABLE[ctype] = table
+
+
+_complete_tables()
 
 
 def control_type_name(ctype: int) -> str:

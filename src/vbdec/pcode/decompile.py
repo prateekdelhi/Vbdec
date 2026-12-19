@@ -176,8 +176,17 @@ class PCodeDecompiler:
         if proc.is_event:
             ev = proc.name.rsplit("_", 1)[-1]
             names = [p.split(" ")[0] for p in EVENT_PARAMS.get(ev, [])]
-            if f"{proc.obj.name}.{proc.name.rsplit('_', 1)[0]}".lower() in self.arrays:
+            from ..vb6.components import event_params, hosted_class
+
+            ctl = proc.name.rsplit("_", 1)[0]
+            host = hosted_class(proc.obj, ctl, self.project)
+            declared = event_params(self.project, host, ev) if host else None
+            if declared is not None:
+                names = declared
+            if f"{proc.obj.name}.{ctl}".lower() in self.arrays:
                 names = ["Index"] + names
+            if declared is not None and len(names) < len(offs):
+                offs = offs[:len(names)]  # a Double / Currency argument takes two slots
             if len(names) != len(offs):
                 names = []
         if not names:
@@ -341,6 +350,10 @@ class _ProcLifter:
     def field(self, base: Expr, off: int) -> Expr:
         b = strip(base)
         if isinstance(b, Name) and b.text == "Me":
+            if off == 0x10 and self.obj.kind in ("UserControl", "PropertyPage", "UserDocument"):
+                n = Name(self.obj.kind)  # the designer's own object (UserControl.Refresh, ...)
+                n.iface = self.obj.kind
+                return n
             return Name(f"m_{off:X}")
         return Member(b, f"field_{off:X}", effect=False)
 
@@ -1273,8 +1286,13 @@ class _ProcLifter:
             self.late_call(b, st, ins)
         elif m == "RaiseEvent":
             n = ins.args[1] if len(ins.args) > 1 else 0
-            args = [_strip_ad(self.pop(st)) for _ in range(n)]
-            self.emit(b, f"RaiseEvent Event{ins.args[0]:X}({', '.join(a.render() for a in args)})")
+            args = [_strip_ad(self.pop(st)) for _ in range(n)][::-1]  # pushed last to first
+            from ..vb6.components import event_names
+
+            names = event_names(self.dec.project, self.obj.name)
+            k = ins.args[0]
+            ev = names[k - 1] if 0 < k <= len(names) else f"Event{k:X}"
+            self.emit(b, f"RaiseEvent {ev}" + (f"({', '.join(a.render() for a in args)})" if args else ""))
         else:
             self.pop_operands(st, ins)
             self.emit(b, f"' {ins.text(self.slot_name)}")
@@ -1386,10 +1404,14 @@ class _ProcLifter:
         if iid and iid in self.dec.calls.iid_objects:  # a class's own interface
             lay = self.dec.calls.by_name.get(self.dec.calls.iid_objects[iid].lower(), lay)
         # control accessor of a form: Me.Text1
-        if lay is not None and off in lay.controls and off < 0x6F8:
+        if lay is not None and off in lay.controls and off < lay.controls_end:
             cname, ctype = lay.controls[off]
             ctl = Name(cname if is_me else f"{this.render()}.{cname}")
             ctl.iface = ctype
+            if lay.obj.form is not None and any(c.name == cname and c.array_index is not None
+                                                for c in lay.obj.form.root.walk()):
+                ctl.iface = "ControlArray"  # the array object: Item(i), Count, LBound, UBound
+                ctl.cls = ctype
             self.push(st, ctl, 1)
             return
         if lay is not None and off in lay.methods:
@@ -1434,7 +1456,8 @@ class _ProcLifter:
         obj = None if (isinstance(strip(this), Name) and strip(this).text in ("Global", "")) or iface == "Global" \
             else this
         if is_me and obj is not None:
-            obj = ME
+            # a UserControl's / PropertyPage's own members are written without Me
+            obj = None if iface in ("UserControl", "PropertyPage", "UserDocument") else ME
         if member is None:
             label = f"[{iface or 'vtable'}+0x{off:X}]"
             args = [self.pop(st) for _ in range(len(st.stack))]
@@ -1450,10 +1473,15 @@ class _ProcLifter:
         name, invoke = member
         nidx = INDEXED.get(name, 0)
         ret_iface = self.dec.tables.returns(iface, off)
+        if iface in ("ControlArray", "SelectedControls"):
+            nidx = 1 if name == "Item" else 0
+            ret_iface = getattr(strip(this), "cls", "") or ret_iface
         if invoke == "get":
             vals = [self.pop(st) for _ in range(min(nidx + (0 if ins.op.pushes else 1), len(st.stack)))]
             out = None if ins.op.pushes else (vals.pop() if vals else None)
             expr = Member(obj, name, [_byref(v) for v in vals], effect=False)
+            if iface in ("ControlArray", "SelectedControls") and name == "Item" and obj is not None:
+                expr = Call(obj.render(), [_byref(v) for v in vals], effect=False)  # Knob2(Index)
             if ret_iface:
                 expr.iface = ret_iface
             if out is None:
@@ -1472,6 +1500,14 @@ class _ProcLifter:
         if args and m.endswith("Hresult") and isinstance(args[-1], AdOf) and args[-1].slot is not None \
                 and args[-1].slot in self.temps and self._read_later(args[-1].slot):
             out = args.pop()
+        if name == "Line" and len(args) == 6 and isinstance(strip(args[0]), Const) and out is None:
+            # Line (x1, y1)-(x2, y2), color, BF: the first value holds the B / F flags
+            flags = strip(args[0]).value
+            x1, y1, x2, y2, color = (a.render() for a in args[1:])
+            text = f"Line ({x1}, {y1})-({x2}, {y2})" + (f", {color}" if flags & 0x20 or color != "0" else "")
+            text += ", BF" if flags & 6 == 6 else ", B" if flags & 2 else ""
+            self.emit(b, f"{obj.render() + '.' if obj is not None else ''}{text}")
+            return
         expr = Member(obj, name, [_byref(a) for a in args])
         if out is not None:
             self.write_out(b, st, out, expr)
@@ -1514,6 +1550,8 @@ class _ProcLifter:
         ops = ins.op.operands
         if m.startswith("LateId"):
             name = f"[DispID 0x{ins.args[ops.index('%4')]:X}]" if "%4" in ops else "?"
+            if "%4" in ops:
+                name = self._dispid_name(ins.args[ops.index("%4")], st) or name
         else:
             ent = ins.pool.get(ops.index("%s")) if "%s" in ops else None
             name = ent.text if ent is not None and ent.text else self._wide_name(ins, ops)
@@ -1536,6 +1574,17 @@ class _ProcLifter:
             self.push(st, expr)
             return
         self.emit(b, _statement(expr))
+
+    def _dispid_name(self, dispid: int, st: _State) -> str | None:
+        """A DISPID on one of the project's own UserControls or classes (from its type library)."""
+        from ..vb6.components import dispid_member
+
+        obj = st.pr
+        cls = getattr(strip(obj), "iface", "") if obj is not None else ""
+        if not cls:
+            return None
+        return dispid_member(self.dec.project, cls, dispid & 0xFFFFFFFF) or (
+            dispid_member(self.dec.project, cls, (dispid & 0xFFFFFFFF) - 0x3000) if False else None)
 
     def _wide_name(self, ins: PInsn, ops) -> str:
         idx = ins.args[ops.index("%s")] if "%s" in ops else None

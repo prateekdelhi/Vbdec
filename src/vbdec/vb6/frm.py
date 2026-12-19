@@ -92,24 +92,23 @@ def _control_lines(ctl: FormControl, depth: int, frx: _Frx, notes: list[str]) ->
     return out
 
 
-def write_frm(name: str, form: FormData, handlers: list[str] | None = None) -> tuple[str, bytes]:
-    """Return ``(frm_text, frx_bytes)`` for a recovered form called ``name``."""
-    frx = _Frx(f"{name}.frx")
+def write_frm(name: str, form: FormData, handlers: list[str] | None = None, frx_ext: str = "frx",
+              attributes: dict[str, bool] | None = None) -> tuple[str, bytes]:
+    """Return ``(frm_text, frx_bytes)`` for a recovered form called ``name`` (also a
+    UserControl, PropertyPage or UserDocument: ``frx_ext`` ctx / pgx / dox)."""
+    frx = _Frx(f"{name}.{frx_ext}")
     lines = ["VERSION 5.00"]
     notes: list[str] = []
     lines += _control_lines(form.root, 0, frx, notes)
-    lines += [
-        f'Attribute VB_Name = "{name}"',
-        "Attribute VB_GlobalNameSpace = False",
-        "Attribute VB_Creatable = False",
-        "Attribute VB_PredeclaredId = True",
-        "Attribute VB_Exposed = False",
-    ]
+    attrs = {"GlobalNameSpace": False, "Creatable": False, "PredeclaredId": True, "Exposed": False}
+    attrs.update(attributes or {})
+    lines.append(f'Attribute VB_Name = "{name}"')
+    lines += [f"Attribute VB_{k} = {v}" for k, v in attrs.items()]
     if notes:
         lines.append("")
         lines += [f"' vbdec: {n}" for n in notes]
     if handlers:
         lines.append("")
-        lines.append("' Event handlers found in the binary (code recovery comes in a later phase):")
+        lines.append("' Event handlers found in the binary:")
         lines += [f"'   {h}" for h in handlers]
     return "\r\n".join(lines) + "\r\n", b"".join(frx.parts)

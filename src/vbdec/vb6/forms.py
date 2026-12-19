@@ -46,6 +46,7 @@ from .formprops import (
     PICTURE,
     POS,
     PROPERTY_TABLE,
+    WSTR,
     SCALEMODE,
     SINGLE,
     SKIP1,
@@ -208,6 +209,29 @@ class _FrxWriter:
         return item
 
 
+def _num(v: float):
+    """A Single as VB writes it in a .frm: whole numbers without a fraction."""
+    v = float(f"{v:.7g}")
+    return int(v) if v.is_integer() else v
+
+
+def _user_scale(ctl: FormControl) -> None:
+    """ScaleWidth / ScaleHeight from the twips-per-unit factors of a user scale and the
+    client area (a form's ClientWidth, or a control's size inside its 3D border)."""
+    fx = next((p for p in ctl.properties if p.name == "<twips_x>"), None)
+    fy = next((p for p in ctl.properties if p.name == "<twips_y>"), None)
+    if fx is None or fy is None:
+        return
+    border = 0 if ctl.prop("BorderStyle") == 0 else 60
+    cw = ctl.prop("ClientWidth") or ((ctl.prop("Width") or 0) - border)
+    ch = ctl.prop("ClientHeight") or ((ctl.prop("Height") or 0) - border)
+    at = ctl.properties.index(fx)
+    ctl.properties = [p for p in ctl.properties if p.name not in ("<twips_x>", "<twips_y>")]
+    if fx.value and fy.value and cw > 0 and ch > 0:
+        ctl.properties[at:at] = [FormProperty("ScaleWidth", SINGLE, _num(cw / fx.value)),
+                                 FormProperty("ScaleHeight", SINGLE, _num(ch / fy.value))]
+
+
 def _read_value(r: _Reader, kind: str, frx: _FrxWriter) -> tuple[Any, FrxItem | None]:
     if kind == U8 or kind == SKIP1:
         return r.u8(), None
@@ -225,6 +249,9 @@ def _read_value(r: _Reader, kind: str, frx: _FrxWriter) -> tuple[Any, FrxItem | 
         return r.unpack("f"), None
     if kind == STR:
         return r.vbstr(), None
+    if kind == WSTR:
+        n = r.unpack("H")
+        return r.take(2 * n).decode("utf-16-le", errors="replace"), None
     if kind == POS:
         vals = r.unpack("4h")
         if vals[0] == -32768:
@@ -237,9 +264,10 @@ def _read_value(r: _Reader, kind: str, frx: _FrxWriter) -> tuple[Any, FrxItem | 
     if kind == SCALEMODE:
         mode = r.u8()
         out: dict[str, Any] = {"ScaleMode": mode}
-        if mode == 0:
-            vals = r.unpack("4i")
-            out.update(zip(("ScaleLeft", "ScaleTop", "ScaleWidth", "ScaleHeight"), vals))
+        if mode == 0:  # a user scale: a pad byte, then ScaleLeft, ScaleTop and twips per unit (x, y)
+            r.u8()
+            left, top, fx, fy = r.unpack("4f")
+            out.update({"ScaleLeft": _num(left), "ScaleTop": _num(top), "<twips_x>": fx, "<twips_y>": fy})
         return out, None
     if kind == FONT:
         _u0, charset, _u2, style, weight, size = r.unpack("BBBBHI")
@@ -263,6 +291,11 @@ def _read_value(r: _Reader, kind: str, frx: _FrxWriter) -> tuple[Any, FrxItem | 
 
 
 def _parse_properties(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -> None:
+    _parse_property_stream(ctl, r, end, frx)
+    _user_scale(ctl)
+
+
+def _parse_property_stream(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -> None:
     table = PROPERTY_TABLE.get(ctl.ctype, {})
     while r.pos < end:
         start = r.pos
