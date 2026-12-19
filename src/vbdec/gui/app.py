@@ -60,6 +60,7 @@ from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
 from .patchpanel import PatchController
+from .xrefpanel import XrefController
 
 ROLE = Qt.ItemDataRole.UserRole
 TWIPS_PER_PIXEL = 15
@@ -284,6 +285,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
         self.debug = DebugController(self)
         self.patch = PatchController(self)
+        self.xrefs = XrefController(self)
         self.set_theme(self.theme_name)
 
     # ---- theme -------------------------------------------------------------------
@@ -416,6 +418,7 @@ class MainWindow(QMainWindow):
         self.current_ip = None
         self.debug.project_loaded()
         self.patch.project_loaded()
+        self.xrefs.project_loaded()
         self._populate_tree()
 
     def _populate_tree(self) -> None:
@@ -550,6 +553,7 @@ class MainWindow(QMainWindow):
         self.typelib_path = path
         self._make_resolver()
         self._make_sources()
+        self.xrefs.project_loaded()
         self.statusBar().showMessage(f"Member names from {path}")
         self.refresh_assembly()
 

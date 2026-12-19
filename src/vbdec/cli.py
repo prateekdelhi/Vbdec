@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 
 from .pe import PEError
@@ -30,6 +31,22 @@ def main(argv: list[str] | None = None) -> int:
     dec.add_argument("file")
     dec.add_argument("name", nargs="?", default="", help="only procedures whose name contains this")
     dec.add_argument("--typelib", help="VB6.OLB (or another type library) to name every control member")
+    xr = sub.add_parser("xrefs", help="list what refers to a procedure, string, API, member or variable")
+    xr.add_argument("file")
+    xr.add_argument("name", nargs="?", default="",
+                    help="target (part of its name); without it, every target with its reference count")
+    xr.add_argument("--kind", choices=["proc", "string", "api", "member", "global"], help="only this kind")
+    xr.add_argument("--from", dest="from_proc", metavar="PROC",
+                    help="instead: everything the procedures whose name contains PROC refer to")
+    se = sub.add_parser("search", help="search names, strings, assembly and decompiled source; or bytes")
+    se.add_argument("file")
+    se.add_argument("query")
+    se.add_argument("--regex", action="store_true", help="the query is a regular expression")
+    se.add_argument("--case", action="store_true", help="match case")
+    se.add_argument("--in", dest="scopes", default="names,strings,code,source",
+                    help="comma-separated: names, strings, code, source (default: all)")
+    se.add_argument("--hex", action="store_true", help="the query is a byte pattern, e.g. '8B 45 ?? 50'")
+    se.add_argument("--raw", action="store_true", help="find the text in the file's bytes (ANSI and UTF-16)")
     gui = sub.add_parser("gui", help="open the graphical interface")
     gui.add_argument("file", nargs="?")
     args = ap.parse_args(argv)
@@ -74,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
         return _disasm(project, args.name, args.typelib)
     if args.cmd == "decompile":
         return _decompile(project, args.name, args.typelib)
+    if args.cmd == "xrefs":
+        return _xrefs(project, args.name, args.kind, args.from_proc)
+    if args.cmd == "search":
+        return _search(project, args)
     if args.json:
         print(json.dumps(project_to_dict(project), indent=2))
     else:
@@ -172,3 +193,82 @@ def _disasm_pcode(project, name: str) -> int:
         return 1
     return 0
 
+
+
+def _index(project):
+    from .vb6.procedures import collect_procedures
+    from .xrefs import XrefIndex
+
+    return XrefIndex(project, collect_procedures(project)).build()
+
+
+def _xrefs(project, name: str, kind: str | None, from_proc: str | None) -> int:
+    from .xrefs import KIND_LABELS
+
+    idx = _index(project)
+    if from_proc is not None:
+        procs = [p for p in idx.procs if from_proc.lower() in p.qualified_name.lower()]
+        if not procs:
+            print(f"error: no procedure matches {from_proc!r}", file=sys.stderr)
+            return 1
+        for pr in procs:
+            print(f"; ---- {pr.qualified_name} refers to ----")
+            seen = set()
+            for r in idx.refs_from(pr, kind):
+                if (r.kind, r.target) not in seen:
+                    seen.add((r.kind, r.target))
+                    print(f"  {KIND_LABELS[r.kind]:<14} {_show(r.target, r.kind)}")
+            callers = idx.callers(pr)
+            print(f"; called from: {', '.join(sorted({r.proc.qualified_name for r in callers})) or '(nothing: event or entry point)'}")
+        return 0
+    if not name:
+        for k, t, n in idx.targets(kind):
+            print(f"{KIND_LABELS[k]:<14} {n:5}  {_show(t, k)}")
+        return 0
+    refs = idx.refs_to(name, kind, exact=True) or idx.refs_to(name, kind, exact=False)
+    if not refs:
+        print(f"error: nothing refers to {name!r}", file=sys.stderr)
+        return 1
+    last = None
+    for r in refs:
+        if (r.kind, r.target) != last:
+            last = (r.kind, r.target)
+            print(f"; ---- {KIND_LABELS[r.kind]} {_show(r.target, r.kind)} ----")
+        print(f"  {r.where:<44} {r.text.strip()}")
+    return 0
+
+
+def _show(target: str, kind: str) -> str:
+    return repr(target) if kind == "string" else target
+
+
+def _search(project, args) -> int:
+    from .xrefs import find_bytes, find_text
+
+    if args.hex or args.raw:
+        try:
+            found = [(va, "") for va in find_bytes(project.image, args.query)] if args.hex else \
+                find_text(project.image, args.query)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        idx = _index(project)
+        for va, enc in found:
+            pr = idx.proc_at(va)
+            print(f"{va:08X}  {enc:<6} {pr.qualified_name if pr else ''}".rstrip())
+        if not found:
+            print("no match", file=sys.stderr)
+            return 1
+        return 0
+    try:
+        hits = _index(project).search(args.query, [s.strip() for s in args.scopes.split(",")],
+                                      regex=args.regex, case=args.case)
+    except re.error as exc:  # a bad regular expression
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for h in hits:
+        print(f"{h.scope:<8} {h.where:<44} {h.text}")
+    if not hits:
+        print("no match", file=sys.stderr)
+        return 1
+    return 0

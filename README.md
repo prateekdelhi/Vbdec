@@ -64,6 +64,17 @@ every control, load the `VB6.OLB` from your own Visual Basic 6 installation
 (**File > Load VB6 type library**, or `vbdec disasm --typelib VB6.OLB`).
 vbdec does not ship that file.
 
+**Cross-references and search:** the **Search** menu and the **References**
+tab. Press **X** on a procedure, control, string, API call or member (in the
+tree, the Assembly tab or the Source tab) to list every place that uses it;
+double-click a row to jump there. **Ctrl+Shift+X** lists what the current
+procedure calls and uses and who calls it. **Ctrl+Shift+F** searches names,
+string literals, the assembly / P-Code and the decompiled source (plain text
+or a regular expression), or the file's bytes: a hex pattern with `??`
+wildcards, or text stored as ANSI or UTF-16. **Search > All procedures,
+strings, APIs and members** lists everything the program refers to with its
+reference count.
+
 **C# conversion:** the **C#** tab shows the Visual Basic code and its C#
 translation side by side, scrolled together. Forms become WinForms classes
 (`Form.Designer.cs` with every control, menu, position and event wired up),
@@ -110,6 +121,11 @@ vbdec convert Form1.frm         # translate VB6 source to C#
 vbdec decompile Program.exe     # reconstructed VB source (native or P-Code)
 vbdec decompile Program.exe cmdOK  # only procedures whose name contains cmdOK
 vbdec disasm Program.exe cmdOK  # annotated x86 or P-Code of matching procedures
+vbdec xrefs Program.exe isRegKey  # every place that refers to isRegKey
+vbdec xrefs Program.exe           # everything referred to, with counts
+vbdec xrefs Program.exe --from cmdCopy_Click  # what a procedure uses, who calls it
+vbdec search Program.exe clipboard          # names, strings, assembly, source
+vbdec search Program.exe --hex "FF 15 ?? ?? 40 00"  # byte pattern
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
 
@@ -170,6 +186,8 @@ src/vbdec/
   debugger/          live debugger: Win32 engine, VB value reader,
                      frame/locals analysis, watch expressions, session
   gui/debugpanel.py  debugger menu, toolbar and panels
+  xrefs.py           cross-reference index, text and byte search
+  gui/xrefpanel.py   Search menu and References tab
   report.py          text + JSON output
   cli.py             command-line entry point
   gui/app.py         PySide6 main window
