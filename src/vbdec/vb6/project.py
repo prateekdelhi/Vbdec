@@ -255,6 +255,17 @@ def _parse_objects(project: VBProject) -> None:
         project.objects.append(obj)
 
 
+def _method_name(img: PEImage, ptr: int) -> str | None:
+    """A public procedure name, or None (private procedures have no name entry)."""
+    if not ptr or not img.is_valid_va(ptr):
+        return None
+    try:
+        name = img.cstr(ptr, 256)
+    except PEError:
+        return None
+    return name if name and (name[0].isalpha() or name[0] == "_") and name.replace("_", "a").isalnum() else None
+
+
 def _parse_object_body(project: VBProject, obj: VBObject) -> None:
     img, warnings = project.image, project.warnings
     desc = obj.descriptor
@@ -269,7 +280,7 @@ def _parse_object_body(project: VBProject, obj: VBObject) -> None:
     if desc.lp_method_names and n_names:
         for j in range(n_names):
             ptr = img.u32(desc.lp_method_names + 4 * j)
-            names.append(_safe_cstr(img, ptr, warnings, f"{obj.name} method name") if ptr else None)
+            names.append(_method_name(img, ptr))
 
     addrs: list[int] = []
     if obj.info and obj.info.lp_methods and img.is_valid_va(obj.info.lp_methods):

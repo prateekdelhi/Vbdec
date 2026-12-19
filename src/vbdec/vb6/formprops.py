@@ -62,8 +62,13 @@ CTYPE_MENU = 19
 CTYPE_MDIFORM = 20
 CTYPE_EXTERNAL = 255
 
+STR_COMBO_TEXT = "combo_text"  # string, absent when the combo box Style is 2
+
+# Opcodes measured on real compiled programs against their .frm sources
+# (public-domain UUID2, Hex Scroll and PassGen), plus documented ones.
 _FORM = {
     0: ("<flags>", FLAGS),
+    1: ("Caption", STR),
     10: ("WindowState", U8),
     11: ("MousePointer", U8),
     25: ("ScaleMode", SCALEMODE),
@@ -71,7 +76,11 @@ _FORM = {
     29: ("FillStyle", U8),
     31: ("DrawMode", U8),
     34: ("BorderStyle", U8),
+    35: ("Icon", PICTURE),
+    36: ("LinkTopic", STR),
     37: ("LinkMode", U8),
+    38: ("MaxButton", BOOL),
+    49: ("KeyPreview", BOOL),
     53: ("<client>", CLIENT),
     61: ("LockControls", BOOL),
     62: ("NegotiateMenus", BOOL),
@@ -88,8 +97,10 @@ PROPERTY_TABLE: dict[int, dict[int, tuple[str, str]]] = {
     13: _FORM,
     20: dict(_FORM),
     4: {  # CommandButton
+        1: ("Caption", STR),
         4: ("<pos>", POS),
         10: ("MousePointer", U8),
+        17: ("TabIndex", I16),
         22: ("DragMode", U8),
         29: ("Font", FONT),
         31: ("Appearance", U8),
@@ -97,20 +108,53 @@ PROPERTY_TABLE: dict[int, dict[int, tuple[str, str]]] = {
         41: ("Style", U8),
     },
     1: {  # Label
+        1: ("Caption", STR),
+        4: ("ForeColor", COLOR),
         5: ("<pos>", POS),
         11: ("MousePointer", U8),
+        18: ("TabIndex", I16),
         19: ("BorderStyle", U8),
         20: ("Alignment", U8),
         26: ("DragMode", U8),
         31: ("BackStyle", U8),
         37: ("Font", FONT),
         39: ("Appearance", U8),
+        42: ("ToolTipText", STR),
         43: ("OLEDropMode", U8),
     },
-    5: {5: ("<pos>", POS)},  # CheckBox
+    2: {  # TextBox
+        4: ("<pos>", POS),
+        11: ("Text", STR),
+        18: ("TabIndex", I16),
+        23: ("MultiLine", BOOL),
+        24: ("ScrollBars", U8),
+        36: ("Alignment", U8),
+        45: ("Locked", BOOL),
+    },
+    3: {  # Frame
+        1: ("Caption", STR),
+        5: ("<pos>", POS),
+        18: ("TabIndex", I16),
+    },
+    5: {  # CheckBox
+        1: ("Caption", STR),
+        5: ("<pos>", POS),
+        18: ("TabIndex", I16),
+        19: ("Value", U8),
+        37: ("ToolTipText", STR),
+    },
+    7: {  # ComboBox
+        1: ("Style", U8),
+        5: ("<pos>", POS),
+        12: ("Text", STR_COMBO_TEXT),
+        19: ("TabIndex", I16),
+        22: ("List", LIST),
+        33: ("ItemData", LIST),
+    },
     8: {  # ListBox
         4: ("<pos>", POS),
         10: ("MousePointer", U8),
+        17: ("TabIndex", I16),
         20: ("List", LIST),
         24: ("DragMode", U8),
         29: ("MultiSelect", U8),
@@ -121,19 +165,22 @@ PROPERTY_TABLE: dict[int, dict[int, tuple[str, str]]] = {
         50: ("OLEDropMode", U8),
         51: ("Style", U8),
     },
-    7: {  # ComboBox
-        12: ("Text", STR),
-        22: ("List", LIST),
-        33: ("ItemData", LIST),
+    9: {  # HScrollBar
+        2: ("<pos>", POS),
+        9: ("TabIndex", I16),
+        11: ("Max", I16),
     },
     11: {  # Timer
+        2: ("Enabled", BOOL),
+        3: ("Interval", I32),
         7: ("Left", I32),
         8: ("Top", I32),
     },
     0: {0: ("<flags>", FLAGS)},  # PictureBox
     19: {  # Menu
-        6: ("<skip6>", SKIP1),
-        7: ("<skip7>", SKIP1),
+        3: ("Caption", STR),
+        6: ("<separator>", SKIP1),
+        7: ("<submenu>", SKIP1),  # set on a menu that has child items
         8: ("Shortcut", U16),
     },
 }

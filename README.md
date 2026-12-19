@@ -9,16 +9,21 @@ forms / modules / classes, method names and addresses, form controls and their
 event handler addresses (native and P-Code stubs decoded), `Declare` imports.
 CLI and desktop viewer.
 
-**Phase 2 (in progress):** compiled form recovery.
+**Phase 2 (done for the controls tested so far):** compiled form recovery.
 
-* Done: full control tree (nesting, control arrays, menus, OCX controls),
+* Full control tree (nesting, control arrays, menus, OCX controls), properties,
   `.frm` / `.frx` / `.bas` / `.cls` / `.vbp` export, form layout preview.
-* Property decoding uses a built-in table of the opcodes known for sure
-  (position and size, fonts, lists, client area, menu shortcuts, ...). When a
-  control uses an opcode outside the table, the rest of its property bytes are
-  kept and reported, never guessed.
-* Next: derive the complete property table (and event names) from a `VB6.OLB`
-  the user owns, then validate everything against real compiled programs.
+* Checked against real programs (`tests/samples`): for 4 forms with 183
+  controls and properties, the recovered `.frm` matches the original source
+  line for line (apart from `ScaleWidth`/`ScaleHeight`, which VB recomputes),
+  and the `.frx` files are byte-identical. Every event handler gets its real
+  name (`cmdGenerate_Click`, `Form_Load`, ...).
+* Property opcodes are measured, not guessed. An opcode outside the table stops
+  decoding for that control only, and its bytes are kept and reported.
+
+**Code view:** procedures per object, native x86 disassembly (Capstone) with
+runtime/API names and string literals, P-Code byte view. Decompiling procedure
+bodies back to VB statements is the next phase.
 
 Roadmap:
 

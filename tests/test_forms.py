@@ -96,8 +96,7 @@ def test_length_over_64k(monkeypatch):
     blob = struct.pack("<I", len(img) + 8) + b"lt\0\0" + struct.pack("<I", len(img)) + img
     big = block("Image1", IMAGE, bytes([7]) + blob)
     assert len(big) > 0x10000
-    truncated = struct.pack("<H", len(big) & 0xFFFF) + big[2:]
-    stream = block("F", FORM) + sep(1) + truncated + sep(4)
+    stream = block("F", FORM) + sep(1) + big + sep(4)  # block() keeps only the low 16 bits
     root, frx, _ = parse_form_stream(stream, 0)
     im = root.children[0]
     assert im.name == "Image1" and im.prop("Picture").startswith("<picture")

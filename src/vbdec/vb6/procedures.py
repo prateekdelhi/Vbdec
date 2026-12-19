@@ -5,6 +5,8 @@ import struct
 from dataclasses import dataclass
 
 from ..pe import PEError, PEImage
+from .events import event_name
+from .formprops import CTYPE_FORM
 from .project import VBObject, VBProject
 
 NATIVE_STUB = b"\x81\x6c\x24\x04"
@@ -57,12 +59,18 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
     native = project.is_native
     procs: list[Procedure] = []
     for obj in project.objects:
-        # Name event handlers after their control and slot until event names are known.
+        # Name event handlers <control>_<event>; unknown events keep their slot number.
+        ctypes: dict[str, int] = {}
+        if obj.form:
+            ctypes = {c.name: c.ctype for c in obj.form.root.walk()}
+            ctypes[obj.form.root.name] = CTYPE_FORM
         event_names: dict[int, str] = {}
         native_events: list[tuple[str, int]] = []
         for c in obj.controls:
+            ctype = CTYPE_FORM if c.name == "Form" else ctypes.get(c.name)
             for h in c.handlers:
-                label = f"{c.name}_Event{h.index}"
+                ev = event_name(ctype, h.index, c.event_count)
+                label = f"{c.name}_{ev}" if ev else f"{c.name}_Event{h.index}"
                 if h.method_index is not None:
                     event_names.setdefault(h.method_index, label)
                 elif h.stub_kind == "native" and h.target:

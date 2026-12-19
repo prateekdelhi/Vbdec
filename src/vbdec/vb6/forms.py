@@ -12,7 +12,7 @@ Layout of a form's data (reached through ``GuiTableEntry.lp_form_data``)::
 
 Control block::
 
-    +0  u16  Length (low 16 bits only; the separator sits at block + Length)
+    +0  u16  Length (low 16 bits only; counts the block and its 0xFF)
     +2  u8   unknown
     +3  u8   flags (0x80 = element of a control array)
     plain   : +4 u8 id, +5 u16 n, +7 name[n], u8 ?, u8 cType, properties...
@@ -20,10 +20,10 @@ Control block::
     external (cType 255): a string with the ProgID precedes the properties
 
 Scope bytes after 0xFF: 01 = the control just read opens a child list,
-02/03 = close levels / continue with a sibling, 04 = end of form.
-The menu rules come from measurements on real binaries; the rest of the
-nesting rule is provisional and is checked by requiring the blocks to tile the
-declared stream length exactly.
+02/03 = next sibling, each further 02/03 closes one level, 05 = menus follow,
+04 = end of form. A menu that has items (marked by property 7) opens them with
+a single 02. Checked against the .frm sources of real programs: every control
+lands under the right parent.
 """
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ from typing import Any
 
 from ..pe import PEError, PEImage
 from .formprops import (
-    BOOL, CLIENT, COLOR, CTYPE_EXTERNAL, CTYPE_FORM, CTYPE_MDIFORM, CTYPE_MENU, FLAGS, FONT,
-    I16, I32, LIST, PICTURE, POS, PROPERTY_TABLE, SCALEMODE, SINGLE, SKIP1, STR, U8, U16,
+    BOOL, CLIENT, COLOR, CTYPE_EXTERNAL, CTYPE_MENU, FLAGS, FONT,
+    I16, I32, LIST, PICTURE, POS, PROPERTY_TABLE, SCALEMODE, SINGLE, SKIP1, STR, STR_COMBO_TEXT, U8, U16,
     control_type_name,
 )
 from .structures import GuiObjectInfo
@@ -89,6 +89,7 @@ class FormControl:
     properties: list[FormProperty] = field(default_factory=list)
     unparsed: bytes = b""  # property bytes after the first unknown opcode
     unparsed_opcode: int | None = None
+    markers: set[str] = field(default_factory=set)  # e.g. "<submenu>"
     children: list["FormControl"] = field(default_factory=list)
 
     @property
@@ -251,6 +252,10 @@ def _parse_properties(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -
             r.pos = end
             return
         name, kind = spec
+        if kind == STR_COMBO_TEXT:
+            if ctl.prop("Style") == 2:  # drop-down list: no text stored
+                continue
+            kind = STR
         try:
             value, item = _read_value(r, kind, frx)
         except FormError:
@@ -269,9 +274,23 @@ def _parse_properties(ctl: FormControl, r: _Reader, end: int, frx: _FrxWriter) -
             continue
         if isinstance(value, dict):  # composite (position, client area, scale)
             for k, v in value.items():
+                if k == "ScaleMode" and v == 1:
+                    continue  # twips: the default, VB does not write it
                 ctl.properties.append(FormProperty(k, kind, v))
             continue
+        if kind == STR and isinstance(value, str) and ("\r" in value or "\n" in value):
+            # A .frm line cannot hold line breaks: VB keeps such text in the .frx,
+            # with a u16 length for TextBox.Text and a u32 length otherwise.
+            raw = value.encode("latin-1", errors="replace")
+            if name == "Text" and len(raw) < 0xFF:
+                head = bytes([len(raw)])
+            elif name == "Text" and len(raw) < 0x10000:
+                head = b"\xff" + struct.pack("<H", len(raw))
+            else:
+                head = struct.pack("<I", len(raw))
+            item = frx.add(head + raw)
         if name.startswith("<"):
+            ctl.markers.add(name)
             continue
         ctl.properties.append(FormProperty(name, kind, value, item))
 
@@ -299,7 +318,8 @@ def _sep_offset(data: bytes, start: int, length: int, stream_end: int) -> int:
     def ok(p: int) -> bool:
         return p + 1 < len(data) and data[p] == SEP and 1 <= data[p + 1] <= 5
 
-    cands = [start + length + k * 0x10000 for k in range(0, 256)]
+    # Length counts the block and its 0xFF, so the 0xFF sits at start + Length - 1.
+    cands = [start + length - 1 + k * 0x10000 for k in range(0, 256)]
     cands = [p for p in cands if p < stream_end]
     if cands and ok(cands[0]):
         return cands[0]
@@ -368,22 +388,21 @@ def parse_form_stream(data: bytes, base_va: int) -> tuple[FormControl, list[FrxI
         while (
             run[-1] != SCOPE_END
             and r.pos < len(data)
-            and data[r.pos] in (SCOPE_02, SCOPE_03, SCOPE_END)
+            and data[r.pos] in (SCOPE_02, SCOPE_03, SCOPE_END, SCOPE_MENU)
             and not _looks_like_block(data, r.pos)
         ):
             run.append(r.u8())
         ended = run[-1] == SCOPE_END
-        scope = [b for b in run if b != SCOPE_END]
+        scope = [b for b in run if b not in (SCOPE_END, SCOPE_MENU)] or [b for b in run if b == SCOPE_MENU]
         if not scope:
             break
         first = scope[0]
-        top_is_menu = bool(stack) and stack[-1].is_menu
         if first == SCOPE_OPEN:
             stack.append(ctl)
-        elif first == SCOPE_02 and len(scope) == 1 and ctl.is_menu and not top_is_menu:
-            stack.append(ctl)  # a menu opens its own first child
+        elif first == SCOPE_02 and len(scope) == 1 and ctl.is_menu and "<submenu>" in ctl.markers:
+            stack.append(ctl)  # a menu with a submenu opens its first child
         elif first in (SCOPE_02, SCOPE_03, SCOPE_MENU):
-            pops = len(scope) - 1  # every scope byte after the first closes a level
+            pops = len(scope) - 1  # every 02/03 after the first closes a level (05 marks a menu)
             if pops > len(stack):
                 raise FormError(f"scope separator after {ctl.name} closes more levels than are open")
             if pops:
@@ -412,7 +431,7 @@ def _looks_like_block(data: bytes, p: int) -> bool:
 def _finish(root, frx, warnings, r: _Reader):
     if root is None:
         raise FormError("empty form stream")
-    if r.pos != len(r.data):
+    if len(r.data) - r.pos > 8:  # a few padding bytes after 0xFF 0x04 are normal
         warnings.append(f"{len(r.data) - r.pos} bytes after the end of the form stream")
     return root, frx.items, warnings
 

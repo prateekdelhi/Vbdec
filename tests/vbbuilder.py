@@ -49,7 +49,7 @@ def block(name: str, ctype: int, props: bytes = b"", array_index: int | None = N
     if prog_id is not None:
         body += vbstr(prog_id)
     body += props
-    return struct.pack("<H", (len(body) + 2) & 0xFFFF) + body  # low 16 bits only, as VB does
+    return struct.pack("<H", (len(body) + 3) & 0xFFFF) + body  # low 16 bits only, as VB does
 
 
 def vbstr(s: str) -> bytes:

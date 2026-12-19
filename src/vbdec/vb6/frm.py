@@ -29,10 +29,25 @@ def _line(depth: int, name: str, value: str) -> str:
     return f"{INDENT * depth}{name:<16}=   {value}"
 
 
-def _prop_lines(p: FormProperty, depth: int, frx_name: str) -> list[str]:
+class _Frx:
+    """Collects .frx items in the order the .frm refers to them."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.parts: list[bytes] = []
+        self.size = 0
+
+    def ref(self, data: bytes) -> str:
+        off = self.size
+        self.parts.append(data)
+        self.size += len(data)
+        return f'"{self.name}":{off:04X}'
+
+
+def _prop_lines(p: FormProperty, depth: int, frx: _Frx) -> list[str]:
     v = p.value
     if p.frx is not None:
-        return [_line(depth, p.name, f'"{frx_name}":{p.frx.offset:04X}')]
+        return [_line(depth, p.name, frx.ref(p.frx.data))]
     if isinstance(v, Font):
         d = depth + 1
         out = [f"{INDENT * depth}BeginProperty Font "]
@@ -46,6 +61,8 @@ def _prop_lines(p: FormProperty, depth: int, frx_name: str) -> list[str]:
         return out
     if p.kind == BOOL or isinstance(v, bool):
         return [_line(depth, p.name, "-1  'True" if v else "0   'False")]
+    if p.kind == "color":
+        return [_line(depth, p.name, f"&H{v:08X}&")]
     if p.name == "Shortcut":
         return [_line(depth, p.name, _shortcut(v))]
     if isinstance(v, str):
@@ -55,30 +72,32 @@ def _prop_lines(p: FormProperty, depth: int, frx_name: str) -> list[str]:
     return [_line(depth, p.name, _fmt_number(v))]
 
 
-def _control_lines(ctl: FormControl, depth: int, frx_name: str, notes: list[str]) -> list[str]:
+def _control_lines(ctl: FormControl, depth: int, frx: _Frx, notes: list[str]) -> list[str]:
     out = [f"{INDENT * depth}Begin {ctl.type_name} {ctl.name} "]
     d = depth + 1
+    props = list(ctl.properties)
     if ctl.array_index is not None:
-        out.append(_line(d, "Index", str(ctl.array_index)))
-    for p in ctl.properties:
-        out += _prop_lines(p, d, frx_name)
+        props.append(FormProperty("Index", "i16", ctl.array_index))
+    # VB writes properties in alphabetical order (OCX extent/version first).
+    for p in sorted(props, key=lambda p: (not p.name.startswith("_"), p.name.lower())):
+        out += _prop_lines(p, d, frx)
     if ctl.unparsed:
         notes.append(
             f"{ctl.name}: {len(ctl.unparsed)} property bytes not decoded yet "
             f"(first opcode {ctl.unparsed_opcode})"
         )
     for c in ctl.children:
-        out += _control_lines(c, d, frx_name, notes)
+        out += _control_lines(c, d, frx, notes)
     out.append(f"{INDENT * depth}End")
     return out
 
 
 def write_frm(name: str, form: FormData, handlers: list[str] | None = None) -> tuple[str, bytes]:
     """Return ``(frm_text, frx_bytes)`` for a recovered form called ``name``."""
-    frx_name = f"{name}.frx"
+    frx = _Frx(f"{name}.frx")
     lines = ["VERSION 5.00"]
     notes: list[str] = []
-    lines += _control_lines(form.root, 0, frx_name, notes)
+    lines += _control_lines(form.root, 0, frx, notes)
     lines += [
         f'Attribute VB_Name = "{name}"',
         "Attribute VB_GlobalNameSpace = False",
@@ -93,4 +112,4 @@ def write_frm(name: str, form: FormData, handlers: list[str] | None = None) -> t
         lines.append("")
         lines.append("' Event handlers found in the binary (code recovery comes in a later phase):")
         lines += [f"'   {h}" for h in handlers]
-    return "\r\n".join(lines) + "\r\n", form.frx_bytes
+    return "\r\n".join(lines) + "\r\n", b"".join(frx.parts)
