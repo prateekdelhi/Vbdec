@@ -54,6 +54,7 @@ from ..vb6.frm import write_frm
 from ..vb6.procedures import Procedure, collect_procedures
 from ..vb6.project import NotVBError, VBObject, VBProject, open_file
 from ..vb6.source import procedure_source
+from .debugpanel import DebugController
 
 ROLE = Qt.ItemDataRole.UserRole
 TWIPS_PER_PIXEL = 15
@@ -139,8 +140,10 @@ class VBHighlighter(_Highlighter):
 class AsmHighlighter(_Highlighter):
     def make_rules(self, t):
         return [
-            (re.compile(r"^[0-9A-F]{8}"), _fmt_char(t["address"])),
-            (re.compile(r"^loc_[0-9A-F]+:"), _fmt_char(t["label"], bold=True)),
+            (re.compile(r"(?<=^.. )[0-9A-F]{8}"), _fmt_char(t["address"])),
+            (re.compile(r"^\s*loc_[0-9A-F]+:"), _fmt_char(t["label"], bold=True)),
+            (re.compile(r"^● "), _fmt_char("#d22", bold=True)),
+            (re.compile(r"^=>.*$"), _fmt_char(t["label"], bold=True)),
             (re.compile(r"(?<=\s)(call|jmp|j[a-z]+|ret[n]?)\b"), _fmt_char(t["keyword"], bold=True)),
             (re.compile(r"\b0x[0-9a-f]+\b"), _fmt_char(t["number"])),
             (re.compile(r";.*$"), _fmt_char(t["comment"], italic=True)),
@@ -161,6 +164,9 @@ class MainWindow(QMainWindow):
         self.procs: list[Procedure] = []
         self.disasm: Disassembler | None = None
         self.theme_name = "Light"
+        self.current_ip: int | None = None
+        self._current_proc: Procedure | None = None
+        self._asm_lines: dict = {}
         self.setWindowTitle("vbdec")
         self.resize(1280, 800)
 
@@ -243,6 +249,7 @@ class MainWindow(QMainWindow):
             group.addAction(act)
             vm.addAction(act)
         self.statusBar().showMessage("Ready")
+        self.debug = DebugController(self)
         self.set_theme(self.theme_name)
 
     # ---- theme -------------------------------------------------------------------
@@ -303,6 +310,9 @@ class MainWindow(QMainWindow):
             + (f" · {len(p.warnings)} warnings" if p.warnings else "")
         )
         self.summary.setPlainText(format_text(p))
+        self._asm_lines.clear()
+        self.current_ip = None
+        self.debug.project_loaded()
         self._populate_tree()
 
     def _populate_tree(self) -> None:
@@ -364,24 +374,75 @@ class MainWindow(QMainWindow):
 
     # ---- views ---------------------------------------------------------------------
     def _show_proc(self, pr: Procedure) -> None:
+        self._current_proc = pr
         self.title.setText(f"RECONSTRUCTED SOURCE   {pr.qualified_name}")
         self.source.setPlainText(procedure_source(pr))
-        try:
-            if pr.kind == "native" and self.disasm:
-                lines = self.disasm.procedure(pr.address)
+        self.refresh_assembly()
+
+    def _proc_lines(self, pr: Procedure):
+        if pr.address not in self._asm_lines:
+            if pr.kind == "native" and self.debug.session:
+                self._asm_lines[pr.address] = self.debug.session.lines(pr)
             else:
-                lines = hexdump(self.project.image, pr.body_start, pr.body_size)
+                self._asm_lines[pr.address] = hexdump(self.project.image, pr.body_start, pr.body_size)
+        return self._asm_lines[pr.address]
+
+    def refresh_assembly(self, focus: int | None = None) -> None:
+        pr = self._current_proc
+        if pr is None:
+            return
+        try:
+            lines = self._proc_lines(pr)
         except PEError as exc:
             self.asm.setPlainText(f"; cannot read code: {exc}")
             return
+        bps = self.debug.breakpoints
         out = []
         if pr.kind == "pcode":
             out.append("; P-Code bytes (the P-Code disassembler comes in the next phase)")
+        target_line = None
+        focus = focus if focus is not None else self.current_ip
         for ln in lines:
             if ln.label:
-                out.append(f"loc_{ln.address:08X}:")
-            out.append(f"{ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text()}")
+                out.append(f"   loc_{ln.address:08X}:")
+            mark = "=>" if ln.address == self.current_ip else ("● " if ln.address in bps else "  ")
+            if ln.address == focus:
+                target_line = len(out)
+            out.append(f"{mark} {ln.address:08X}  {ln.raw.hex(' ').upper():<24.24}  {ln.text()}")
+        bar = self.asm.verticalScrollBar().value()
         self.asm.setPlainText("\n".join(out))
+        if target_line is not None:
+            block = self.asm.document().findBlockByNumber(target_line)
+            cur = self.asm.textCursor()
+            cur.setPosition(block.position())
+            self.asm.setTextCursor(cur)
+            self.asm.centerCursor()
+        else:
+            self.asm.verticalScrollBar().setValue(bar)
+
+    def current_proc(self) -> Procedure | None:
+        return self._current_proc
+
+    def assembly_cursor_address(self) -> int | None:
+        if self.tabs.currentWidget() is not self.asm:
+            return None
+        text = self.asm.textCursor().block().text()
+        m = re.match(r"^(?:=>|● |  ) ([0-9A-F]{8}) ", text)
+        return int(m.group(1), 16) if m else None
+
+    def show_procedure(self, pr: Procedure, focus: int | None = None) -> None:
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value():
+            data = it.value().data(0, ROLE)
+            if data and data[0] == "proc" and data[1] is pr:
+                self.tree.blockSignals(True)
+                self.tree.setCurrentItem(it.value())
+                self.tree.blockSignals(False)
+                break
+            it += 1
+        self._show_proc(pr)
+        self.tabs.setCurrentWidget(self.asm)
+        self.refresh_assembly(focus)
 
     def _show_form(self, obj: VBObject | None, selected: FormControl | None = None) -> None:
         self.scene.clear()

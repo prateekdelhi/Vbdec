@@ -51,6 +51,37 @@ vbdec export Program.exe -o out # write .vbp/.frm/.frx/.bas/.cls
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
 
+## Live debugger (Windows)
+
+Open a program, then use the **Debug** menu or toolbar:
+
+| Key | Action |
+|-----|--------|
+| F5 | Start the program under the debugger / continue |
+| Debug > Attach | Attach to a program that is already running (by process ID) |
+| F9 | Toggle a breakpoint on the selected Assembly line, or on the selected procedure |
+| F11 | Step one instruction |
+| Ctrl+F10 | Run to the Assembly line under the cursor |
+| Shift+F5 | Stop the program |
+
+When the program stops, the panels show:
+
+* **Locals**: the procedure's arguments (`Me`, `arg_C`, ...), local variables
+  (`var_C8` = `[ebp-0xC8]`) and the globals it uses (`g_5B79444`), with values
+  read as VB types. Types are inferred from the code (a slot freed with
+  `__vbaFreeStr` is a String, with `__vbaFreeVar` a Variant, ...).
+  Double-click a row to add it to the Watch list.
+* **Watch**: any expression, re-read at every stop: `var_C8`,
+  `g_5B79444`, `[ebp-0x24] as String`, `&H5B79444 as Long`, `eax`.
+  Types: Byte, Boolean, Integer, Long, Single, Double, Currency, Date,
+  String, Object, Variant, Pointer.
+* **Call stack**, **Registers**, **Breakpoints** and **Debug output**
+  (`OutputDebugString` text and exceptions).
+
+The engine uses the Win32 debug API and works from 32-bit or 64-bit Python.
+Native-code programs are supported; P-Code debugging needs the P-Code
+disassembler (next phase). Only debug programs you own or may analyse.
+
 ## Layout
 
 ```
@@ -63,6 +94,9 @@ src/vbdec/
   vb6/formprops.py   control type codes and property opcode table
   vb6/frm.py         .frm/.frx writer
   export.py          project export
+  debugger/          live debugger: Win32 engine, VB value reader,
+                     frame/locals analysis, watch expressions, session
+  gui/debugpanel.py  debugger menu, toolbar and panels
   report.py          text + JSON output
   cli.py             command-line entry point
   gui/app.py         PySide6 main window
