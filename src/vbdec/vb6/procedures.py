@@ -165,8 +165,113 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
             for p in procs:
                 if p.obj is obj and p.method_index is None and p.address in link_of:
                     p.method_index = link_of[p.address]
+    if native:
+        _discover_native(project, procs)
     _name_sub_main(project, procs)
     return procs
+
+
+def _iat_thunks(img: PEImage, names: set[str]) -> set[int]:
+    """Addresses of the ``jmp [iat]`` thunks of the named imports."""
+    iat = set()
+    for entry in getattr(img.pe, "DIRECTORY_ENTRY_IMPORT", []):
+        for imp in entry.imports:
+            if imp.name and imp.name.decode("latin-1") in names:
+                iat.add(imp.address)
+    out = set()
+    if not iat:
+        return out
+    for sec in img.pe.sections:
+        if not sec.Characteristics & 0x20000000:
+            continue
+        data = sec.get_data()
+        base = img.pe.OPTIONAL_HEADER.ImageBase + sec.VirtualAddress
+        for a in iat:
+            needle = b"\xff\x25" + struct.pack("<I", a)
+            i = data.find(needle)
+            while i >= 0:
+                out.add(base + i)
+                i = data.find(needle, i + 1)
+    return out
+
+
+def _discover_native(project: VBProject, procs: list[Procedure]) -> None:
+    """Procedures of native modules: a module has no method table, so its procedures are
+    found in the code. Each one that has an error frame pushes ``__vbaExceptHandler`` in its
+    prologue; the others are reached by direct calls from known code. They are given to the
+    modules that have no procedures yet (in address order between the known objects)."""
+    img = project.image
+    modules = [o for o in project.objects if o.kind == "Module" and not any(p.obj is o for p in procs)]
+    if not modules:
+        return
+    known = {p.address for p in procs}
+    found: set[int] = set()
+    handlers = _iat_thunks(img, {"__vbaExceptHandler"})
+    sub_main = getattr(project.header, "lp_sub_main", 0)
+    text = [s for s in img.pe.sections if s.Characteristics & 0x20000000]
+    for sec in text:
+        data = sec.get_data()
+        base = img.pe.OPTIONAL_HEADER.ImageBase + sec.VirtualAddress
+        for h in handlers:
+            needle = b"\x68" + struct.pack("<I", h)
+            i = data.find(needle)
+            while i >= 0:
+                start = i - 6  # push ebp / mov ebp, esp / sub esp, imm8
+                if start >= 0 and data[start:start + 5] == b"\x55\x8b\xec\x83\xec":
+                    found.add(base + start)
+                i = data.find(needle, i + 1)
+    if sub_main:
+        try:
+            code = img.read(sub_main, 5)
+            found.add(struct.unpack_from("<I", code, 1)[0] if code[0] == 0xBA else follow_native_stub(img, sub_main))
+        except PEError:
+            pass
+    # direct calls (call rel32) from the procedures into code that is not yet known
+    lo = min((img.pe.OPTIONAL_HEADER.ImageBase + s.VirtualAddress for s in text), default=0)
+    hi = max((img.pe.OPTIONAL_HEADER.ImageBase + s.VirtualAddress + s.Misc_VirtualSize for s in text), default=0)
+    todo = sorted(found | known)
+    seen = set(todo)
+    from ..disasm import Disassembler
+
+    dis = Disassembler(img)
+    while todo:
+        a = todo.pop()
+        try:
+            lines = dis.procedure(a)
+        except Exception:
+            continue
+        for ln in lines:
+            if ln.mnemonic != "call" or not ln.operands.startswith("0x"):
+                continue
+            t = int(ln.operands, 16)
+            if not lo <= t < hi or t in seen:
+                continue
+            try:
+                head = img.read(t, 3)
+            except PEError:
+                continue
+            if head[:2] != b"\xff\x25":  # not an import thunk: one of the program's procedures
+                seen.add(t)
+                found.add(t)
+                todo.append(t)
+    new = sorted(a for a in found if a not in known)
+    if not new:
+        return
+    # owner: the module whose place in the object order fits the address
+    owned = sorted((min(p.address for p in procs if p.obj is o), o) for o in project.objects
+                   if any(p.obj is o for p in procs))
+    order = {id(o): i for i, o in enumerate(project.objects)}
+    counters: dict[int, int] = {}
+    for a in new:
+        before = [o for addr, o in owned if addr <= a]
+        after = [o for addr, o in owned if addr > a]
+        lo_i = order[id(before[-1])] if before else -1
+        hi_i = order[id(after[0])] if after else len(project.objects)
+        cands = [m for m in modules if lo_i < order[id(m)] < hi_i] or modules
+        owner = cands[0]
+        n = counters.get(id(owner), 0)
+        counters[id(owner)] = n + 1
+        procs.append(Procedure(owner, f"Proc_{owner.index}_{n}", "native", a, None, False))
 
 
 def _name_sub_main(project: VBProject, procs: list[Procedure]) -> None:

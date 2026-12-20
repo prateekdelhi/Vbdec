@@ -157,3 +157,26 @@ def test_native_records():
                  "Private Property Get Measure_Valid() As Boolean"]:
         assert want in ring, want
     assert "Public Event Ticked(ByVal n As Long, ByVal ratio As Double, Cancel As Boolean)" in lines(src["Source"])
+
+
+def test_three_new_github_examples():
+    """MDI app, ActiveX DLL with a UserDocument, and a native module-only EXE."""
+    mdi = project("mdi")
+    src = object_sources(SourceBuilder(mdi, collect_procedures(mdi)))
+    frame = lines(src["Frame"])
+    for want in ["Me.Arrange 1", "If Me.ActiveForm Is Nothing Then Exit Function",
+                 "Public Sub OpenChild(ByVal Title As String)", "Public Property Get Opened() As Long"]:
+        assert want in frame, want
+    assert "Load var_88" in lines(src["Program"])
+    docs = project("docs", "dll")
+    dsrc = object_sources(SourceBuilder(docs, collect_procedures(docs)))
+    page = lines(dsrc["Page"])
+    for want in ["Body.Width = UserDocument.ScaleWidth - 240", "UserDocument.Refresh",
+                 "PropertyChanged \"Body\""]:
+        assert want in page, want
+    ledger = lines(dsrc["Ledger"])
+    assert "Public Total As Currency" in ledger
+    assert "Total = Total + Amount" in ledger
+    native = project("flow-native")
+    procs = [p for p in collect_procedures(native) if p.obj.name == "Program"]
+    assert len(procs) == 25

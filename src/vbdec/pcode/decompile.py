@@ -549,7 +549,8 @@ class _ProcLifter:
                 n = Name(self.obj.kind)  # the designer's own object (UserControl.Refresh, ...)
                 n.iface = self.obj.kind
                 return n
-            return Name(f"m_{off:X}")
+            pub = next((v.name for v in self.obj.public_vars if v.offset == off), None)
+            return Name(pub or f"m_{off:X}")
         return Member(b, f"field_{off:X}", effect=False)
 
     def load_slot(self, st: _State, off: int) -> Expr:
@@ -1172,7 +1173,12 @@ class _ProcLifter:
     def op_CheckType(self, b, st, ins):
         v = self.pop(st)
         ent = ins.pool.get(0)
-        self.push(st, Bin("Is", Call("TypeOf", [v], effect=False), Name(ent.text if ent and ent.text else "?")))
+        name = ent.text if ent and ent.text else None
+        if name is None and ent is not None and ent.va:
+            from ..vb6.components import class_of_guid
+
+            name = class_of_guid(self.dec.project, ent.va)
+        self.push(st, Bin("Is", Call("TypeOf", [v], effect=False), Name(name or "?")))
 
     op_CheckTypeVar = op_CheckType
 
@@ -1700,7 +1706,8 @@ class _ProcLifter:
         args = [self.pop(st) for _ in range(len(st.stack))]
         out = None
         if args and m.endswith("Hresult") and isinstance(args[-1], AdOf) and args[-1].slot is not None \
-                and args[-1].slot in self.temps and self._read_later(args[-1].slot):
+                and args[-1].slot in self.temps and self._read_later(args[-1].slot) \
+                and name not in ("Load", "Unload"):  # these take the object, they return nothing
             out = args.pop()
         if name == "Line" and len(args) == 6 and isinstance(strip(args[0]), Const) and out is None:
             # Line (x1, y1)-(x2, y2), color, BF: the first value holds the B / F flags

@@ -45,6 +45,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           .\dist\vbdec-cli.exe decompile tests\samples\pcode\flow\flow.exe | Select-Object -First 20
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($f in "mdi\mdi.exe", "docs\docs.dll", "flow-native\flow-native.exe") {
+            Write-Host "=== $f ==="
+            .\dist\vbdec-cli.exe decompile "tests\samples\pcode\$f" | Select-Object -First 40
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
           $env:VBDEC_SELFTEST = "1"
           $p = Start-Process .\dist\vbdec.exe -ArgumentList "tests\samples\UUID2.exe" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Write-Error "vbdec.exe self-test failed: $($p.ExitCode)"; exit 1 }

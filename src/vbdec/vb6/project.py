@@ -95,9 +95,11 @@ class VBPublicVar:
         return PUBLIC_VAR_TYPES.get(self.type_code, "")
 
 
-# Type codes of public variable records, measured on the samples (Integer and String
-# variables). Other types are shown without "As".
-PUBLIC_VAR_TYPES = {0x06: "Integer", 0x10: "String"}
+# Type codes of public variable records (the same codes as the procedure records' parameter
+# types). Other types (a class, a UDT) are shown without "As".
+PUBLIC_VAR_TYPES = {0x03: "Boolean", 0x05: "Byte", 0x06: "Integer", 0x08: "Long", 0x0A: "Single",
+                    0x0B: "Double", 0x0C: "Date", 0x0D: "Currency", 0x0F: "Variant", 0x10: "String",
+                    0x1B: "Object"}
 
 
 @dataclass

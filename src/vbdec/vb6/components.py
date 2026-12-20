@@ -437,3 +437,51 @@ def stack_slots(p: ParamInfo) -> int:
     if p.byref or p.array or p.type is None:
         return 1
     return {"Double": 2, "Currency": 2, "Date": 2, "Variant": 4}.get(p.type, 1)
+
+
+_CONTROL_GUIDS: dict[int, tuple[str, str]] | None = None
+
+
+def _control_guids() -> dict[str, str]:
+    global _CONTROL_GUIDS
+    if _CONTROL_GUIDS is None:
+        import csv
+        import os
+
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "vb6_control_guids.csv")
+        table = {}
+        with open(path, newline="", encoding="utf-8") as fh:
+            for row in csv.reader(ln for ln in fh if not ln.startswith("#")):
+                if len(row) == 2 and row[0] != "guid":
+                    table[row[0].upper()] = row[1]
+        _CONTROL_GUIDS = table
+    return _CONTROL_GUIDS
+
+
+def class_of_guid(project, va: int) -> str | None:
+    """The class a GUID at ``va`` names (``TypeOf c Is CommandButton``): a built-in control
+    (its interfaces and coclass are numbered together, so the neighbours of a known GUID count),
+    or one of the project's own objects."""
+    import uuid
+
+    try:
+        raw = project.image.read(va, 16)
+    except Exception:
+        return None
+    g = uuid.UUID(bytes_le=raw)
+    text = str(g).upper()
+    table = _control_guids()
+    if text in table:
+        return table[text]
+    d1 = int(text[:8], 16)
+    for k in range(4):
+        cand = f"{(d1 & ~3) + k:08X}{text[8:]}"
+        if cand in table:
+            return table[cand]
+    from .objcalls import _guid
+
+    for o in project.objects:
+        opt = o.optional
+        if opt is not None and opt.lp_object_guid and _guid(project.image, opt.lp_object_guid) == text:
+            return o.name
+    return None

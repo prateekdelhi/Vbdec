@@ -39,6 +39,7 @@ COMMON: dict[int, tuple[str, str]] = {
 MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
     # The global object behind Unload, App, Clipboard, ... (IUnknown only, no IDispatch)
     "Global": {
+        0x0C: ("Load", "method"),
         0x10: ("Unload", "method"),
         0x14: ("App", "get"),
         0x1C: ("Clipboard", "get"),
@@ -52,8 +53,18 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
         0x1C4: ("Tag", "let"),
         0x80: ("Width", "get"),
         0x84: ("Width", "let"),
+        0xB0: ("ActiveForm", "get"),  # MDIForm (same layout as Form)
+        0x218: ("Controls", "get"),
+        0x2A0: ("Refresh", "method"),
         0x2A4: ("Move", "method"),
         0x2B0: ("Show", "method"),
+        0x2EC: ("Arrange", "method"),  # MDIForm
+    },
+    # measured on the visualbasic-rs docs fixture (Page.dob)
+    "UserDocument": {
+        0x100: ("ScaleWidth", "get"),
+        0x308: ("Refresh", "method"),
+        0x360: ("PropertyChanged", "method"),
     },
     # measured on the visualbasic-rs fixtures (ocx Knob / KnobPage, forms Gauge)
     "UserControl": {
@@ -89,10 +100,15 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
         0x84: ("Width", "let"),
     },
     "CommandButton": {
+        0x54: ("Caption", "let"),  # measured on the forms fixture (Board.frm)
         0x68: ("Left", "get"),
         0x6C: ("Left", "let"),
+        0x70: ("Top", "get"),
+        0x74: ("Top", "let"),
+        0x80: ("Height", "get"),
         0x88: ("Enabled", "get"),
         0x8C: ("Enabled", "let"),
+        0x94: ("Visible", "let"),
     },
     "Line": {
         0x70: ("X2", "get"),
@@ -107,6 +123,7 @@ MEMBERS: dict[str, dict[int, tuple[str, str]]] = {
         0x10C: ("Tag", "let"),
     },
     "TextBox": {
+        0x7C: ("Width", "let"),  # measured on the docs fixture (Page.dob)
         0xA0: ("Text", "get"),
         0xA4: ("Text", "let"),
         0x114: ("SelStart", "let"),

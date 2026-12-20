@@ -311,7 +311,7 @@ and the P-Code test programs in `tests/samples/pcode` (with their sources) come
 from the same project, as do the event slot table
 (`src/vbdec/data/vb6_events.csv`) and the runtime control property table
 (`src/vbdec/data/vb6_control_properties.csv`, used for opcodes not measured on
-real forms), Copyright ATRAPS LLC, Apache License 2.0; see
+real forms) and the control class GUID table (`src/vbdec/data/vb6_control_guids.csv`), Copyright ATRAPS LLC, Apache License 2.0; see
 `src/vbdec/data/NOTICE-visualbasic-rs.txt` and `tests/samples/pcode/NOTICE`.
 
 Only analyse binaries you own or are authorised to reverse engineer.
