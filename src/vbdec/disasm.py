@@ -14,6 +14,7 @@ MAX_INSNS = 20000
 NORETURN = {"__vbaErrorOverflow", "__vbaGenerateBoundsError", "__vbaFPException"}
 MAX_SPAN = 0x40000
 _HEX_IMM = re.compile(r"0x([0-9a-f]{6,8})")
+_ABS_MEM = re.compile(r"ptr \[0x([0-9a-f]+)\]")
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Disassembler:
                 name = imp.name.decode("latin-1") if imp.name else None
                 self.imports[imp.address] = import_name(dll, name, imp.ordinal)
         self._thunks: dict[int, str | None] = {}
+        self._collect: list | None = None  # lite_procedure() gathers the decoded rows here
 
     # ---- naming helpers ------------------------------------------------------
     def thunk_name(self, va: int) -> str | None:
@@ -188,6 +190,42 @@ class Disassembler:
             cache[start] = self._flow_refs(start)
         return cache[start]
 
+    def lite_procedure(self, start: int) -> list[Line]:
+        """The rows of :meth:`procedure` (same flow, same operand text) without capstone's
+        operand details: about ten times faster, for searching and indexing whole
+        programs. Comments name imports, runtime thunks and string literals."""
+        self._collect = []
+        try:
+            self._flow_refs(start)
+            rows = self._collect
+        finally:
+            self._collect = None
+        sec = self.img.section_for(start)
+        data = self._secdata.get(sec.va) if sec is not None else None
+        targets = set()
+        for _a, _s, mn, ops in rows:
+            if (mn[0] == "j" or mn.startswith("loop")) and ops.startswith("0x"):
+                targets.add(int(ops, 16))
+        out = []
+        for addr, size, mn, ops in sorted(rows):
+            raw = data[addr - sec.va:addr - sec.va + size] if data is not None else b""
+            comment = ""
+            mem = _ABS_MEM.search(ops)
+            if mem and int(mem.group(1), 16) in self.imports:
+                comment = self.imports[int(mem.group(1), 16)]
+            elif (mn == "call" or mn[0] == "j") and ops.startswith("0x"):
+                comment = self.thunk_name(int(ops, 16)) or ""
+            elif "0x" in ops:
+                for m in _HEX_IMM.finditer(ops):
+                    v = int(m.group(1), 16)
+                    if v > self.img.image_base:
+                        text = self.string_at(v)
+                        if text is not None:
+                            comment = repr(text)
+                            break
+            out.append(Line(addr, bytes(raw), mn, ops, comment, addr in targets))
+        return out
+
     def _flow_refs(self, start: int) -> tuple[set[int], set[int]]:
         sec = self.img.section_for(start)
         if sec is None:
@@ -240,6 +278,8 @@ class Disassembler:
             count += 1
             if len(self._head) < 30:
                 self._head[addr] = Line(addr, b"", mn, ops)
+            if self._collect is not None:
+                self._collect.append((addr, size, mn, ops))
             if mn == "call":
                 if ops.startswith("0x"):
                     t = int(ops, 16)

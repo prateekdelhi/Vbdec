@@ -8,6 +8,7 @@ doing; the window shows that in its status bar and takes the finished result.
 
 from __future__ import annotations
 
+import gc
 import threading
 import time
 from dataclasses import dataclass, field
@@ -191,10 +192,14 @@ class _Worker(QObject):
             self.progress.emit(pr)
 
     def run(self) -> None:
+        gc.disable()  # see _TaskWorker.run
         try:
             res = load_project(self.path, self.typelib, self._report, self.cancel)
         except Cancelled:
             res = None
+        finally:
+            gc.freeze()  # what the job made stays out of later collections
+            gc.enable()
         self.finished.emit(res)
 
 
@@ -243,3 +248,96 @@ class ProjectLoader(QObject):
             th.wait()
             th.deleteLater()
         self.finished.emit(res)
+
+
+def settle_memory() -> None:
+    """Keep what is loaded out of later garbage collections: a large program has millions
+    of objects, and walking them all would pause the window for seconds each time."""
+    gc.freeze()
+
+
+class _TaskWorker(QObject):
+    progress = Signal(object)  # Progress
+    finished = Signal(object)  # (ok, result or exception); None when cancelled
+
+    def __init__(self, fn: Callable):
+        super().__init__()
+        self.fn = fn
+        self.cancel = threading.Event()
+        self._last = 0.0
+
+    def say(self, stage: str, done: int = 0, total: int = 0, detail: str = "") -> None:
+        """Called by the task: reports progress and stops it when Cancel was pressed."""
+        if self.cancel.is_set():
+            raise Cancelled()
+        now = time.monotonic()
+        if done == 0 or now - self._last >= 0.05:
+            self._last = now
+            self.progress.emit(Progress(stage, done, total, detail))
+
+    def run(self) -> None:
+        # Jobs make millions of small objects; Python's full garbage collection would walk
+        # them all every few seconds and stop the window meanwhile.  None of them form
+        # cycles, so collection waits until the job is done (see :func:`settle_memory`).
+        gc.disable()
+        try:
+            out = (True, self.fn(self.say))
+        except Cancelled:
+            out = None
+        except Exception as exc:  # shown to the user by the window
+            out = (False, exc)
+        finally:
+            gc.freeze()  # what the job made stays out of later collections
+            gc.enable()
+        self.finished.emit(out)
+
+
+class BackgroundTask(QObject):
+    """Runs one long job (building the search index, searching …) on its own thread.
+
+    ``start(fn)`` calls ``fn(say)`` on the worker thread; ``fn`` must not touch widgets
+    and calls ``say(stage, done, total, detail)`` now and then.  ``finished`` gets
+    ``(True, result)``, ``(False, exception)`` or ``None`` when cancelled.
+    """
+
+    progress = Signal(object)
+    finished = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._thread: QThread | None = None
+        self._worker: _TaskWorker | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self._thread is not None
+
+    def start(self, fn: Callable) -> None:
+        assert not self.busy
+        th = QThread()
+        wk = _TaskWorker(fn)
+        wk.moveToThread(th)
+        th.started.connect(wk.run)
+        wk.progress.connect(self.progress)
+        wk.finished.connect(self._done)
+        self._thread, self._worker = th, wk
+        th.start()
+
+    def cancel(self) -> None:
+        if self._worker is not None:
+            self._worker.cancel.set()
+
+    def wait(self) -> None:
+        if self._thread is not None:
+            self.cancel()
+            self._thread.quit()
+            self._thread.wait()
+
+    def _done(self, out) -> None:
+        th = self._thread
+        self._thread = self._worker = None
+        if th is not None:
+            th.quit()
+            th.wait()
+            th.deleteLater()
+        self.finished.emit(out)

@@ -73,7 +73,12 @@ string literals, the assembly / P-Code and the decompiled source (plain text
 or a regular expression), or the file's bytes: a hex pattern with `??`
 wildcards, or text stored as ANSI or UTF-16. **Search > All procedures,
 strings, APIs and members** lists everything the program refers to with its
-reference count.
+reference count. The first of these builds the cross-reference index in the
+background (status bar: progress, time, **Cancel**); on a program with 20,000
+procedures that takes about two minutes, and the window stays usable. Names
+are found at once without it. On programs over 3,000 procedures, searching
+the decompiled source is off by default because it decompiles every
+procedure first. **Export** and **Export C#** also run in the background.
 
 **Project files (`.vbdproj`):** your work on a program, kept in a file
 next to it. **Edit > Rename** (**N**) renames a procedure (`Proc_0_93` ->

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from ..diff import DiffReport, ProcChange, diff_projects
 from ..pe import PEError
 from ..vb6.project import NotVBError, open_file
+from ..xrefs import XrefIndex
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -178,10 +179,11 @@ class DiffController:
         if data[0] == "proc" and data[1].old is not None:
             self.win.show_procedure(data[1].old)
         elif data[0] == "bytes":
-            idx = self.win.xrefs.ensure_index()
+            x = self.win.xrefs
+            idx = x.index if x.ready() else (XrefIndex(self.win.project, self.win.procs) if self.win.project else None)
             pr = idx.proc_at(data[1].address) if idx else None
             if pr is not None:
-                ln = idx.line_at(pr, data[1].address)
+                ln = idx.line_at(pr, data[1].address) if idx.built else None
                 self.win.show_procedure(pr, ln.address if ln is not None else data[1].address)
             else:
                 self.win.statusBar().showMessage(f"{data[1].address:08X} is not in a procedure's code "

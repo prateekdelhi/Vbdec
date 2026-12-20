@@ -17,6 +17,7 @@ finds text in names, strings, the assembly and the decompiled source;
 from __future__ import annotations
 
 import ast
+import bisect
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -40,6 +41,10 @@ _ABS_MEM = re.compile(r"\[0x([0-9a-f]+)\]")
 _GLOBAL = re.compile(r"\bg_[0-9A-F]+\b")
 _MEMBER = re.compile(r"\b([A-Za-z_]\w*)(?:\(\d+\))?\.([A-Za-z_]\w*)")
 _PCODE_STRING = re.compile(r'"((?:[^"]|"")*)"')
+
+
+_QUALIFIED = re.compile(r"\b(\w+)\.(\w+)\b")
+_WORD = re.compile(r"\b\w+\b")
 
 
 @dataclass(frozen=True)
@@ -80,6 +85,7 @@ class _ProcInfo:
     lines: list = field(default_factory=list)
     source: str = ""
     addresses: set = field(default_factory=set)
+    has_source: bool = False
 
 
 class XrefIndex:
@@ -92,7 +98,14 @@ class XrefIndex:
 
     def __init__(self, project, procs: list[Procedure], *,
                  lines_for: Callable | None = None, notes_for: Callable | None = None,
-                 source_for: Callable | None = None, sources=None, resolver=None):
+                 source_for: Callable | None = None, sources=None, resolver=None,
+                 lite: bool = False, with_source: bool = True):
+        """``lite``: native code is read with :meth:`Disassembler.lite_procedure` (fast).
+        ``with_source=False`` leaves the decompiled source out of the index (large
+        programs: decompiling every procedure takes long); :meth:`ensure_source` adds it."""
+        self.lite = lite
+        self.with_source = with_source
+        self._seen: set = set()
         self.project = project
         self.procs = procs
         self._lines_for = lines_for
@@ -104,6 +117,8 @@ class XrefIndex:
         self._pdis = None
         self.refs: list[Ref] = []
         self.by_target: dict[tuple[str, str], list[Ref]] = {}
+        self.by_proc: dict[int, list[Ref]] = {}
+        self.has_source = False
         self.info: dict[int, _ProcInfo] = {}
         self.errors: dict[str, str] = {}
         self._built = False
@@ -144,25 +159,44 @@ class XrefIndex:
             except Exception as exc:  # one bad procedure never stops the index
                 self.errors[pr.qualified_name] = f"code: {exc}"
             info.addresses = {ln.address for ln in info.lines}
-            try:
-                info.source = self._source(pr)
-            except Exception as exc:
-                self.errors[pr.qualified_name] = f"source: {exc}"
             if pr.kind == "native":
                 self._native_refs(pr, info)
             else:
                 self._pcode_refs(pr, info)
-            self._source_refs(pr, info, members=pr.kind != "native")
+            if self.with_source:
+                self._add_source(pr, info)
         self._built = True
+        self.has_source = self.with_source
         return self
+
+    def _add_source(self, pr: Procedure, info: _ProcInfo) -> None:
+        try:
+            info.source = self._source(pr)
+        except Exception as exc:
+            self.errors[pr.qualified_name] = f"source: {exc}"
+        self._source_refs(pr, info, members=pr.kind != "native")
+        info.has_source = True
+
+    def ensure_source(self, progress: Callable[[int, int], None] | None = None) -> None:
+        """Decompile the procedures not decompiled yet (for source search on large programs)."""
+        self.build()
+        for i, pr in enumerate(self.procs):
+            if progress:
+                progress(i, len(self.procs))
+            info = self.info[id(pr)]
+            if not info.has_source:
+                self._add_source(pr, info)
+        self.has_source = True
 
     def _add(self, ref: Ref) -> None:
         key = (ref.kind, ref.target)
-        lst = self.by_target.setdefault(key, [])
-        if any(r.proc is ref.proc and r.address == ref.address and r.text == ref.text for r in lst):
+        dup = (key, id(ref.proc), ref.address, ref.text)
+        if dup in self._seen:
             return
-        lst.append(ref)
+        self._seen.add(dup)
+        self.by_target.setdefault(key, []).append(ref)
         self.refs.append(ref)
+        self.by_proc.setdefault(id(ref.proc), []).append(ref)
 
     def _control_names(self) -> set[str]:
         names = set()
@@ -180,7 +214,7 @@ class XrefIndex:
                 from .disasm import Disassembler
 
                 self._dis = Disassembler(self.project.image)
-            return self._dis.procedure(pr.address)
+            return self._dis.lite_procedure(pr.address) if self.lite else self._dis.procedure(pr.address)
         if pr.kind == "pcode":
             from .pcode.disasm import PCodeDisassembler, pcode_lines
 
@@ -275,14 +309,17 @@ class XrefIndex:
 
     def _source_refs(self, pr: Procedure, info: _ProcInfo, members: bool) -> None:
         lines = info.source.splitlines()
-        seen_api = {r.target for r in self.refs if r.proc is pr and r.kind == "api"}
+        mine = self.by_proc.get(id(pr), [])
+        seen_api = {r.target for r in mine if r.kind == "api"}
+        seen_global = {r.target for r in mine if r.kind == "global"}
         for n, line in enumerate(lines, 1):
             body = line.strip()
             if not body or body.startswith("'"):
                 continue
             code = _PCODE_STRING.sub('""', body)
             for g in _GLOBAL.findall(code):
-                if not any(r.proc is pr and r.kind == "global" and r.target == g for r in self.refs):
+                if g not in seen_global:
+                    seen_global.add(g)
                     self._add(Ref("global", g, pr, None, body))
             if members:
                 for obj, member in _MEMBER.findall(code):
@@ -293,11 +330,17 @@ class XrefIndex:
                 for name in self._declares:
                     if name not in seen_api and re.search(rf"\b{re.escape(name)}\b", code):
                         self._add(Ref("api", name, pr, None, body))
-            for owner, names in self._publics.items():
-                for v in names:
-                    if re.search(rf"\b{re.escape(owner)}\.{re.escape(v)}\b", code) or (
-                            owner == pr.obj.name and re.search(rf"\b{re.escape(v)}\b", code)):
-                        self._add(Ref("global", f"{owner}.{v}", pr, None, body))
+            own = self._publics.get(pr.obj.name, set())
+            found = set()
+            for owner, v in _QUALIFIED.findall(code):
+                if v in self._publics.get(owner, ()):
+                    found.add((owner, v))
+            if own:
+                for w in _WORD.findall(code):
+                    if w in own:
+                        found.add((pr.obj.name, w))
+            for owner, v in sorted(found):
+                self._add(Ref("global", f"{owner}.{v}", pr, None, body))
 
     # ---- queries ------------------------------------------------------------------
     def targets(self, kind: str | None = None) -> list[tuple[str, str, int]]:
@@ -325,17 +368,46 @@ class XrefIndex:
     def refs_from(self, proc: Procedure, kind: str | None = None) -> list[Ref]:
         """Everything ``proc`` refers to."""
         self.build()
-        return [r for r in self.refs if r.proc is proc and (kind is None or r.kind == kind)]
+        return [r for r in self.by_proc.get(id(proc), []) if kind is None or r.kind == kind]
 
     def proc_at(self, address: int) -> Procedure | None:
-        """The procedure whose code holds ``address``."""
-        self.build()
-        for pr in self.procs:
-            if pr.kind == "pcode" and pr.body_start <= address < pr.body_start + pr.body_size:
+        """The procedure whose code holds ``address``.  Before the index is built this
+        is the nearest procedure that starts at or before it (no further than the next one)."""
+        if not self._built:
+            return self._proc_near(address)
+        if getattr(self, "_ranges", None) is None:
+            rows = []
+            for pr in self.procs:
+                if pr.kind == "pcode":
+                    rows.append((pr.body_start, pr.body_start + pr.body_size, pr))
+                else:
+                    ls = self.info.get(id(pr), _ProcInfo()).lines
+                    if ls:
+                        rows.append((ls[0].address, ls[-1].address + max(1, len(ls[-1].raw)), pr))
+            rows.sort(key=lambda r: r[0])
+            self._ranges, self._starts = rows, [r[0] for r in rows]
+        k = bisect.bisect_right(self._starts, address)
+        for lo, hi, pr in reversed(self._ranges[max(0, k - 8):k]):
+            if pr.kind == "pcode" and lo <= address < hi:
                 return pr
-            if self.line_at(pr, address) is not None:
+            if lo <= address < hi and self.line_at(pr, address) is not None:
                 return pr
         return None
+
+    def _proc_near(self, address: int) -> Procedure | None:
+        if getattr(self, "_near", None) is None:
+            rows = sorted(((pr.body_start if pr.kind == "pcode" else pr.address), i)
+                          for i, pr in enumerate(self.procs))
+            self._near = ([a for a, _ in rows], [self.procs[i] for _, i in rows])
+        starts, order = self._near
+        k = bisect.bisect_right(starts, address) - 1
+        if k < 0:
+            return None
+        pr = order[k]
+        if pr.kind == "pcode":
+            return pr if address < pr.body_start + pr.body_size else None
+        nxt = starts[k + 1] if k + 1 < len(starts) else pr.address + 0x10000
+        return pr if address < min(nxt, pr.address + 0x10000) else None
 
     def line_at(self, proc: Procedure, address: int):
         """The code row of ``proc`` that holds ``address`` (also inside an instruction)."""
@@ -349,14 +421,20 @@ class XrefIndex:
         self.build()
         return self.info[id(proc)].source
 
+    @property
+    def built(self) -> bool:
+        return self._built
+
     def search(self, query: str, scopes: Iterable[str] = SCOPES, regex: bool = False,
-               case: bool = False, limit: int = 5000) -> list[Hit]:
+               case: bool = False, limit: int = 5000,
+               progress: Callable[[int, int], None] | None = None) -> list[Hit]:
         """Text search: names (objects, procedures, controls, declares, variables), string
-        literals, assembly lines and decompiled source lines."""
-        self.build()
+        literals, assembly lines and decompiled source lines.  Names alone need no index."""
         flags = 0 if case else re.IGNORECASE
         pat = re.compile(query if regex else re.escape(query), flags)
         scopes = set(scopes)
+        if scopes - {"names"}:
+            self.build()
         hits: list[Hit] = []
 
         def add(h: Hit) -> bool:
@@ -387,14 +465,18 @@ class XrefIndex:
                         if add(Hit("strings", repr(t)[1:-1] if t else "", r.proc, r.address)):
                             return hits
         if "code" in scopes:
-            for pr in self.procs:
+            for i, pr in enumerate(self.procs):
+                if progress and i % 50 == 0:
+                    progress(i, len(self.procs))
                 for ln in self.info[id(pr)].lines:
                     t = ln.text()
                     if pat.search(t) and add(Hit("code", t, pr, ln.address)):
                         return hits
         if "source" in scopes:
-            for pr in self.procs:
-                for n, line in enumerate(self.info[id(pr)].source.splitlines(), 1):
+            for i, pr in enumerate(self.procs):
+                if progress and i % 50 == 0:
+                    progress(i, len(self.procs))
+                for n, line in enumerate((self.info[id(pr)].source or "").splitlines(), 1):
                     if pat.search(line) and add(Hit("source", line.strip(), pr, None, n)):
                         return hits
         return hits

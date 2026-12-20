@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
 
 from ..vb6.procedures import Procedure
 from ..vb6.source import procedure_source
-from ..xrefs import KIND_LABELS, SCOPES, Hit, Ref, XrefIndex, find_bytes, find_text
+from ..xrefs import KIND_LABELS, Hit, Ref, XrefIndex, find_bytes, find_text, parse_pattern
+from .loader import LAZY_LIMIT
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -56,6 +57,10 @@ class SearchDialog(QDialog):
         form.addRow("As:", self.mode)
         form.addRow("In:", scope_box)
         form.addRow("", self.case)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.hide()
+        form.addRow("", self.note)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -112,54 +117,153 @@ class XrefController:
         self.index = None
         self.view.clear()
 
-    def ensure_index(self) -> XrefIndex | None:
+    def large(self) -> bool:
+        return len(self.win.procs) > LAZY_LIMIT
+
+    def _new_index(self) -> XrefIndex:
+        """An index with its own object-call resolver and decompiler, so it can be built
+        on a worker thread while the window keeps using its own."""
+        w = self.win
+        p, procs = w.project, w.procs
+        tables = w.calls.tables if w.calls is not None else None
+        ws = w.project_ctl.ws
+        idx = XrefIndex(p, procs, lite=self.large(), with_source=not self.large())
+
+        def resolver():
+            from ..vb6.members import MemberTables
+            from ..vb6.objcalls import ObjectCallResolver
+            from ..vb6.source import SourceBuilder
+
+            try:
+                idx._resolver = ObjectCallResolver(p, procs, tables or MemberTables.builtin())
+            except Exception:  # names of object calls are a help only
+                idx._resolver = None
+            sb = SourceBuilder(p, procs, resolver=idx._resolver)
+            sb.workspace = ws
+            idx._sources = sb
+
+        idx._prepare = resolver
+        return idx
+
+    def ready(self, need_source: bool = False) -> bool:
+        idx = self.index
+        return idx is not None and idx.built and (idx.has_source or not need_source)
+
+    def with_index(self, cont, need_source: bool = False) -> None:
+        """Call ``cont(index)`` once the index is built; builds it in the background first
+        (with progress and Cancel in the status bar) when needed."""
         w = self.win
         if w.project is None:
-            return None
+            return
+        if self.ready(need_source):
+            cont(self.index)
+            return
         if self.index is None:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                w.statusBar().showMessage("Building cross-references…")
-                self.index = XrefIndex(
-                    w.project, w.procs,
-                    lines_for=w._proc_lines,
-                    notes_for=w.call_notes,
-                    source_for=lambda pr: procedure_source(pr, w.sources),
-                ).build(progress=lambda i, n: QApplication.processEvents() if i % 25 == 0 else None)
-                w.statusBar().showMessage(f"{len(self.index.refs)} references in {len(w.procs)} procedures")
-            finally:
-                QApplication.restoreOverrideCursor()
-        return self.index
+            self.index = self._new_index()
+        idx, project, procs = self.index, w.project, w.procs
+
+        def job(say):
+            prep = getattr(idx, "_prepare", None)
+            if prep is not None:
+                say("Preparing cross-references")
+                prep()
+                idx._prepare = None
+            idx.build(progress=lambda i, n: say("Building cross-references", i, n, procs[i].qualified_name))
+            if need_source and not idx.has_source:
+                idx.ensure_source(progress=lambda i, n: say("Decompiling for source search", i, n,
+                                                            procs[i].qualified_name))
+            return idx
+
+        def done(res):
+            if w.project is not project or self.index is not res:
+                return  # another program was opened meanwhile
+            w.statusBar().showMessage(f"{len(res.refs)} references in {len(procs)} procedures", 8000)
+            cont(res)
+
+        w.run_task("Building cross-references…", job, done)
+
+    def ensure_index(self) -> XrefIndex | None:
+        """The index when it is built already, else None (and it starts building)."""
+        if self.ready():
+            return self.index
+        self.with_index(lambda _idx: None)
+        return None
 
     # ---- actions ----------------------------------------------------------------------
     def search_dialog(self) -> None:
-        if self.ensure_index() is None:
+        w = self.win
+        if w.project is None:
+            return
+        if w.task.busy or w.loader.busy:
+            w.statusBar().showMessage("Still busy: wait for the current job, or press Cancel", 6000)
             return
         sel = self._selected_word()
-        dlg = SearchDialog(self.win, sel or "")
+        dlg = SearchDialog(w, sel or "")
+        if self.large() and not self.ready(need_source=True):
+            src = dlg.scopes["source"]
+            src.setChecked(False)
+            src.setText("Decompiled source (slow: decompiles all procedures first)")
+        if not self.ready():
+            dlg.note.setText(f"The first search builds the cross-reference index of {len(w.procs):,} "
+                             "procedures; you can keep working while it runs. Names alone are found at once.")
+            dlg.note.show()
         if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.query.text():
             return
         q = dlg.query.text()
         mode = dlg.mode.currentIndex()
-        try:
-            if mode >= 2:
-                img = self.win.project.image
+        scopes = [s for s, c in dlg.scopes.items() if c.isChecked()] or ["names", "strings", "code"]
+        regex, case = mode == 1, dlg.case.isChecked()
+        if mode < 2:
+            try:
+                if regex:
+                    re.compile(q)
+            except re.error as exc:
+                w.statusBar().showMessage(f"Search: {exc}")
+                return
+        project = w.project
+        title = f"results for {q!r}"
+
+        def show(hits):
+            if w.project is project:
+                count = f"First {len(hits)}" if len(hits) >= 5000 else f"{len(hits)}"
+                self.show_hits(f"{count} {title}", hits)
+
+        if mode >= 2:
+            idx = self.index or XrefIndex(project, w.procs)
+            img = project.image
+
+            def find(say):
+                say("Searching the file")
                 found = [(va, "") for va in find_bytes(img, q)] if mode == 2 else find_text(img, q)
-                hits = [Hit("bytes", enc or q, self.index.proc_at(va), va) for va, enc in found]
-            else:
-                scopes = [s for s, c in dlg.scopes.items() if c.isChecked()] or list(SCOPES)
-                hits = self.index.search(q, scopes, regex=mode == 1, case=dlg.case.isChecked())
-        except (ValueError, re.error) as exc:
-            self.win.statusBar().showMessage(f"Search: {exc}")
+                return [Hit("bytes", enc or q, idx.proc_at(va), va) for va, enc in found]
+
+            try:
+                if mode == 2:
+                    parse_pattern(q)
+            except ValueError as exc:
+                w.statusBar().showMessage(f"Search: {exc}")
+                return
+            w.run_task(f"Searching for {q!r}…", find, show)
             return
-        self.show_hits(f"{len(hits)} results for {q!r}", hits)
+        if set(scopes) == {"names"}:
+            show((self.index or XrefIndex(project, w.procs)).search(q, scopes, regex=regex, case=case))
+            return
+
+        def search(idx):
+            def job(say):
+                return idx.search(q, scopes, regex=regex, case=case,
+                                  progress=lambda i, n: say(f"Searching for {q!r}", i, n))
+
+            w.run_task(f"Searching for {q!r}…", job, show)
+
+        self.with_index(search, need_source="source" in scopes)
 
     def refs_to_selection(self) -> None:
-        idx = self.ensure_index()
-        if idx is None:
-            return
         w = self.win
-        kind, target = None, None
+        if w.project is None:
+            return
+        # what is selected now: the index may take a while to build
+        kind, target, addr, pr = None, None, None, None
         focus = w.focusWidget()
         if focus is w.tree or (focus not in (w.source, w.asm) and w.tabs.currentWidget() not in (w.source, w.asm)):
             data = w.tree.currentItem().data(0, ROLE) if w.tree.currentItem() else None
@@ -169,38 +273,51 @@ class XrefController:
                 kind, target = "member", f"{data[1][1].name}."
             elif data and data[0] == "object":
                 kind, target = None, f"{data[1].name}."
-        elif w.tabs.currentWidget() is w.asm and (addr := w.assembly_cursor_address()) is not None:
-            pr = w.current_proc()
-            at = [r for r in idx.refs_from(pr) if r.address == addr] if pr else []
-            pick = next((r for r in at if r.kind != "api"), at[0] if at else None)
-            if pick is not None:
-                kind, target = pick.kind, pick.target
-        if target is None:
-            target = self._selected_word()
-        if not target:
+        elif w.tabs.currentWidget() is w.asm:
+            addr, pr = w.assembly_cursor_address(), w.current_proc()
+        word = self._selected_word()
+        if target is None and addr is None and not word:
             w.statusBar().showMessage("Select a procedure, control, string, API or member first")
             return
-        refs = idx.refs_to(target, kind, exact=True) if kind else []
-        if not refs:
-            refs = idx.refs_to(target.rstrip("."), kind, exact=True) or idx.refs_to(target, kind, exact=False)
-        shown = repr(target) if kind == "string" else target.rstrip(".")
-        self.show_refs(f"{len(refs)} references to {shown}", refs)
+
+        def go(idx):
+            nonlocal kind, target
+            if target is None and addr is not None and pr is not None:
+                at = [r for r in idx.refs_from(pr) if r.address == addr]
+                pick = next((r for r in at if r.kind != "api"), at[0] if at else None)
+                if pick is not None:
+                    kind, target = pick.kind, pick.target
+            if target is None:
+                target = word
+            if not target:
+                w.statusBar().showMessage("Select a procedure, control, string, API or member first")
+                return
+            refs = idx.refs_to(target, kind, exact=True) if kind else []
+            if not refs:
+                refs = idx.refs_to(target.rstrip("."), kind, exact=True) or idx.refs_to(target, kind, exact=False)
+            shown = repr(target) if kind == "string" else target.rstrip(".")
+            self.show_refs(f"{len(refs)} references to {shown}", refs)
+
+        self.with_index(go)
 
     def refs_from_current(self) -> None:
-        idx = self.ensure_index()
         pr = self.win.current_proc()
-        if idx is None or pr is None:
+        if pr is None:
             return
-        refs = idx.refs_from(pr)
-        callers = idx.callers(pr)
-        self.show_refs(f"{pr.qualified_name}: called from {len({r.proc.qualified_name for r in callers})} "
-                       f"procedures, uses {len({(r.kind, r.target) for r in refs})} things", refs,
-                       callers=callers)
+
+        def go(idx):
+            refs = idx.refs_from(pr)
+            callers = idx.callers(pr)
+            self.show_refs(f"{pr.qualified_name}: called from {len({r.proc.qualified_name for r in callers})} "
+                           f"procedures, uses {len({(r.kind, r.target) for r in refs})} things", refs,
+                           callers=callers)
+
+        self.with_index(go)
 
     def show_all_targets(self) -> None:
-        idx = self.ensure_index()
-        if idx is None:
-            return
+        self.with_index(self._show_all_targets)
+
+    def _show_all_targets(self, idx: XrefIndex) -> None:
         self.view.clear()
         groups: dict[str, QTreeWidgetItem] = {}
         for kind, target, n in idx.targets():
@@ -267,7 +384,7 @@ class XrefController:
         if not data:
             return
         if data[0] == "target":
-            refs = self.index.refs_to(data[2], data[1]) if self.index else []
+            refs = self.index.refs_to(data[2], data[1]) if self.ready() else []
             if item.childCount() == 0:  # from the list of everything: show its references
                 shown = repr(data[2]) if data[1] == "string" else data[2]
                 self.show_refs(f"{len(refs)} references to {shown}", refs)

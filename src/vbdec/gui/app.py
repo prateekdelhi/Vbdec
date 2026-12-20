@@ -6,6 +6,7 @@ Form source, C# (VB and its C# translation side by side) and raw Details.
 """
 from __future__ import annotations
 
+import gc
 import os
 import re
 import sys
@@ -49,7 +50,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..convert.project import ProjectConverter, convert_source_text, decompiled_sources, export_csharp
+from ..convert.project import ProjectConverter, convert_source_text, export_csharp
 from ..disasm import Disassembler, hexdump
 from ..vb6.members import MemberTables
 from ..export import export_project
@@ -58,7 +59,7 @@ from ..vb6.forms import FormControl
 from ..vb6.frm import write_frm
 from ..vb6.procedures import Procedure
 from ..vb6.project import NotVBError, VBObject, VBProject
-from .loader import LoadResult, ProjectLoader, make_converter
+from .loader import BackgroundTask, LoadResult, ProjectLoader, make_converter, settle_memory
 from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
@@ -202,7 +203,13 @@ class MainWindow(QMainWindow):
 
         # ---- left: project tree ------------------------------------------------
         self.filter = QLineEdit(placeholderText="Filter procedures and controls…")
-        self.filter.textChanged.connect(self._apply_filter)
+        # filter after a short pause in typing: large programs have 100,000 tree rows
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(250)
+        self._filter_timer.timeout.connect(lambda: self._apply_filter(self.filter.text()))
+        self.filter.textChanged.connect(lambda _t: self._filter_timer.start())
+        self._filter_rows: list | None = None  # (item, label, object item) of every procedure/control
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Project", "Address"])
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -331,20 +338,43 @@ class MainWindow(QMainWindow):
         if path:
             self.load(path)
 
+    def _export_sources(self, say) -> dict[str, str] | None:
+        """VB code per object for an export, made on the worker thread with a decompiler of
+        its own (the window keeps using its one meanwhile)."""
+        from ..vb6.members import MemberTables
+        from ..vb6.objcalls import ObjectCallResolver
+        from ..vb6.source import SourceBuilder, object_sources
+
+        p, procs = self.project, self.procs
+        say("Preparing the decompiler")
+        try:
+            resolver = ObjectCallResolver(p, procs, self.calls.tables if self.calls else MemberTables.builtin())
+        except Exception:  # names of object calls are a help only
+            resolver = None
+        sb = SourceBuilder(p, procs, resolver=resolver)
+        sb.workspace = self.project_ctl.ws
+        for i, pr in enumerate(procs):
+            say("Decompiling", i, len(procs), pr.qualified_name)
+            try:
+                sb.raw_procedure(pr)
+            except Exception:  # shown as a comment in the exported file
+                pass
+        say("Writing files")
+        return object_sources(sb)
+
     def _export_dialog(self) -> None:
         if not self.project:
             return
         folder = QFileDialog.getExistingDirectory(self, "Export project to folder")
         if not folder:
             return
-        try:
-            from ..vb6.source import object_sources
+        project = self.project
 
-            files = export_project(self.project, folder, object_sources(self.sources) if self.sources else None)
-        except OSError as exc:
-            QMessageBox.critical(self, "Export failed", str(exc))
-            return
-        self.statusBar().showMessage(f"Exported {len(files)} files to {folder}")
+        def job(say):
+            return export_project(project, folder, self._export_sources(say))
+
+        self.run_task("Exporting…", job,
+                      lambda files: self.statusBar().showMessage(f"Exported {len(files)} files to {folder}"))
 
     def _export_cs_dialog(self) -> None:
         if not self.project:
@@ -352,13 +382,15 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "Export C# project to folder")
         if not folder:
             return
-        try:
-            files = export_csharp(self.project, self.procs, folder,
-                                  decompiled_sources(self.project, self.procs, self.sources))
-        except OSError as exc:
-            QMessageBox.critical(self, "Export failed", str(exc))
-            return
-        self.statusBar().showMessage(f"Wrote a C# WinForms project ({len(files)} files) to {folder}")
+        project, procs = self.project, self.procs
+
+        def job(say):
+            sources = self._export_sources(say)
+            say("Translating to C#")
+            return export_csharp(project, procs, folder, sources)
+
+        self.run_task("Exporting C#…", job, lambda files: self.statusBar().showMessage(
+            f"Wrote a C# WinForms project ({len(files)} files) to {folder}"))
 
     def _convert_file_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -434,6 +466,8 @@ class MainWindow(QMainWindow):
         self._start_load(path, ws)
 
     def _start_load(self, path: str, ws) -> None:
+        self.task.cancel()  # a search still running belongs to the old program
+        gc.unfreeze()  # the old program may be collected again (see settle_memory)
         if self.loader.busy:
             # a new choice replaces the load that is still running
             self.loader.cancel()
@@ -481,11 +515,57 @@ class MainWindow(QMainWindow):
         self.loader = ProjectLoader(self)
         self.loader.progress.connect(self._on_load_progress)
         self.loader.finished.connect(self._on_loaded)
+        self.task = BackgroundTask(self)  # long jobs after loading: search index, searches …
+        self.task.progress.connect(self._on_load_progress)
+        self.task.finished.connect(self._on_task_finished)
+        self._task_done = None
+
+    def run_task(self, title: str, fn, done) -> bool:
+        """Run ``fn(say)`` on a worker thread with progress, time and Cancel in the status
+        bar; ``done(result)`` runs here when it finishes.  False when something else runs."""
+        if self.loader.busy or self.task.busy:
+            self.statusBar().showMessage("Still busy: wait for the current job, or press Cancel", 6000)
+            return False
+        self._task_done = done
+        self._load_clock.start()
+        self._load_label.setText(title)
+        self._load_counts.setText("")
+        self._load_bar.setRange(0, 0)
+        self._load_time.setText("0.0 s")
+        for w in self._load_widgets:
+            w.show()
+        self._load_cancel.setEnabled(True)
+        self._load_tick.start()
+        self.statusBar().clearMessage()
+        self.task.start(fn)
+        return True
+
+    def _on_task_finished(self, out) -> None:
+        done, self._task_done = self._task_done, None
+        if not self.loader.busy:
+            self._end_load_status()
+        if self._closing:
+            return
+        if out is None:
+            self.statusBar().showMessage("Stopped", 6000)
+            return
+        ok, value = out
+        settle_memory()
+        if not ok:
+            QMessageBox.warning(self, "vbdec", f"{type(value).__name__}: {value}")
+            return
+        if done is not None:
+            done(value)
 
     def _tick_load(self) -> None:
         self._load_time.setText(f"{self._load_clock.elapsed() / 1000:.1f} s")
 
     def _cancel_load(self) -> None:
+        if self.task.busy and not self.loader.busy:
+            self._load_cancel.setEnabled(False)
+            self._load_label.setText("Stopping…")
+            self.task.cancel()
+            return
         self._queued_load = None
         self._load_cancel.setEnabled(False)
         self._load_label.setText("Stopping…")
@@ -579,12 +659,14 @@ class MainWindow(QMainWindow):
                + (f" · {len(p.warnings)} warnings" if p.warnings else ""))
         if res.warnings:
             msg += " · " + "; ".join(res.warnings)
+        settle_memory()
         self.statusBar().showMessage(msg)
 
     def _populate_tree(self) -> None:
         p = self.project
         assert p is not None
         self.tree.clear()
+        self._filter_rows = None
         root = QTreeWidgetItem([f"{p.name}  ({p.code_type})", f"{p.header_va:#010x}"])
         root.setData(0, ROLE, ("project", p))
         self.tree.addTopLevelItem(root)
@@ -630,13 +712,47 @@ class MainWindow(QMainWindow):
 
     def _apply_filter(self, text: str) -> None:
         text = text.strip().lower()
-        it = QTreeWidgetItemIterator(self.tree)
-        while it.value():
-            item = it.value()
-            data = item.data(0, ROLE)
-            leaf = data and data[0] in ("proc", "formctl")
-            item.setHidden(bool(text) and bool(leaf) and text not in item.text(0).lower())
-            it += 1
+        if self._filter_rows is None:
+            rows = []
+            it = QTreeWidgetItemIterator(self.tree)
+            owner = None
+            while it.value():
+                item = it.value()
+                data = item.data(0, ROLE)
+                kind = data[0] if data else None
+                if kind == "object" and item.text(0) != "Form design":
+                    owner = item
+                elif kind in ("proc", "formctl"):
+                    rows.append((item, item.text(0).lower(), owner))
+                it += 1
+            self._filter_rows = rows
+            self._filter_hidden: dict[int, bool] = {}
+        self.tree.setUpdatesEnabled(False)
+        try:
+            shown_owner: dict[int, tuple] = {}
+            for item, label, owner in self._filter_rows:
+                hide = bool(text) and text not in label
+                if self._filter_hidden.get(id(item), False) != hide:
+                    item.setHidden(hide)
+                    self._filter_hidden[id(item)] = hide
+                if owner is not None:
+                    prev = shown_owner.get(id(owner))
+                    shown_owner[id(owner)] = (owner, (prev[1] if prev else False) or not hide)
+            if text:  # a matching control inside a frame keeps its containers visible
+                for item, label, owner in self._filter_rows:
+                    if text in label:
+                        parent = item.parent()
+                        while parent is not None and parent is not owner and parent.isHidden():
+                            parent.setHidden(False)
+                            self._filter_hidden[id(parent)] = False
+                            parent = parent.parent()
+            for owner, any_shown in shown_owner.values():  # objects without a match go too
+                hide = bool(text) and not any_shown and text not in owner.text(0).lower()
+                if self._filter_hidden.get(id(owner), False) != hide:
+                    owner.setHidden(hide)
+                    self._filter_hidden[id(owner)] = hide
+        finally:
+            self.tree.setUpdatesEnabled(True)
 
     # ---- views ---------------------------------------------------------------------
     def _show_proc(self, pr: Procedure) -> None:
@@ -893,6 +1009,7 @@ class MainWindow(QMainWindow):
         self._closing = True
         self._queued_load = None
         self.loader.wait()
+        self.task.wait()
         super().closeEvent(event)
 
 
