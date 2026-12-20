@@ -11,7 +11,7 @@ import re
 import sys
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -50,14 +52,13 @@ from PySide6.QtWidgets import (
 from ..convert.project import ProjectConverter, convert_source_text, decompiled_sources, export_csharp
 from ..disasm import Disassembler, hexdump
 from ..vb6.members import MemberTables
-from ..vb6.objcalls import ObjectCallResolver
 from ..export import export_project
 from ..pe import PEError
-from ..report import format_text
 from ..vb6.forms import FormControl
 from ..vb6.frm import write_frm
-from ..vb6.procedures import Procedure, collect_procedures
-from ..vb6.project import NotVBError, VBObject, VBProject, open_file
+from ..vb6.procedures import Procedure
+from ..vb6.project import NotVBError, VBObject, VBProject
+from .loader import LoadResult, ProjectLoader
 from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
@@ -288,6 +289,7 @@ class MainWindow(QMainWindow):
             group.addAction(act)
             vm.addAction(act)
         self.statusBar().showMessage("Ready")
+        self._build_load_status()
         self.debug = DebugController(self)
         self.patch = PatchController(self)
         self.xrefs = XrefController(self)
@@ -428,33 +430,134 @@ class MainWindow(QMainWindow):
                                     "patches may not fit.")
             if ws.typelib and os.path.exists(ws.typelib):
                 self.typelib_path = ws.typelib
-        try:
-            self.project = open_file(path)
-        except NotVBError as exc:
+        self._start_load(path, ws)
+
+    def _start_load(self, path: str, ws) -> None:
+        if self.loader.busy:
+            # a new choice replaces the load that is still running
+            self.loader.cancel()
+            self._queued_load = (path, ws)
+            return
+        self._pending = (path, ws)
+        self._load_clock.start()
+        self._load_label.setText(f"Opening {os.path.basename(path)}…")
+        self._load_bar.setRange(0, 0)
+        self._load_time.setText("0.0 s")
+        for w in self._load_widgets:
+            w.show()
+        self._load_cancel.setEnabled(True)
+        self._load_tick.start()
+        self.statusBar().clearMessage()
+        self.loader.start(path, self.typelib_path)
+
+    # ---- loading status -------------------------------------------------------------
+    def _build_load_status(self) -> None:
+        sb = self.statusBar()
+        self._load_label = QLabel()
+        self._load_counts = QLabel()
+        self._load_bar = QProgressBar()
+        self._load_bar.setFixedWidth(220)
+        self._load_bar.setTextVisible(True)
+        self._load_time = QLabel()
+        self._load_time.setMinimumWidth(60)
+        self._load_cancel = QPushButton("Cancel")
+        self._load_cancel.setFlat(True)
+        self._load_cancel.clicked.connect(self._cancel_load)
+        self._load_widgets = [self._load_label, self._load_counts, self._load_bar, self._load_time,
+                              self._load_cancel]
+        sb.addWidget(self._load_label, 1)
+        for w in self._load_widgets[1:]:
+            sb.addPermanentWidget(w)
+        for w in self._load_widgets:
+            w.hide()
+        self._load_clock = QElapsedTimer()
+        self._load_tick = QTimer(self)
+        self._load_tick.setInterval(100)
+        self._load_tick.timeout.connect(self._tick_load)
+        self._pending = None
+        self._queued_load = None
+        self._closing = False
+        self.loader = ProjectLoader(self)
+        self.loader.progress.connect(self._on_load_progress)
+        self.loader.finished.connect(self._on_loaded)
+
+    def _tick_load(self) -> None:
+        self._load_time.setText(f"{self._load_clock.elapsed() / 1000:.1f} s")
+
+    def _cancel_load(self) -> None:
+        self._queued_load = None
+        self._load_cancel.setEnabled(False)
+        self._load_label.setText("Stopping…")
+        self.loader.cancel()
+
+    def _on_load_progress(self, pr) -> None:
+        text = pr.stage
+        if pr.total:
+            text += f"  {pr.done + 1} of {pr.total}"
+        if pr.detail:
+            text += f"  ·  {pr.detail}"
+        self._load_label.setText(text)
+        c = pr.counts
+        parts = []
+        if "forms" in c:
+            parts.append(f"{c['forms']} forms")
+        if "objects" in c:
+            parts.append(f"{c['objects']} objects")
+        if "procedures" in c:
+            parts.append(f"{c['procedures']} procedures")
+        self._load_counts.setText("  ·  ".join(parts))
+        if pr.total:
+            self._load_bar.setRange(0, pr.total)
+            self._load_bar.setValue(pr.done)
+            self._load_bar.setFormat(f"{pr.stage}  %p%")
+        else:
+            self._load_bar.setRange(0, 0)  # busy
+
+    def _end_load_status(self) -> None:
+        self._load_tick.stop()
+        for w in self._load_widgets:
+            w.hide()
+
+    def _on_loaded(self, res: LoadResult | None) -> None:
+        pending, self._pending = self._pending, None
+        if self._queued_load is not None:
+            path, ws = self._queued_load
+            self._queued_load = None
+            self._end_load_status()
+            self._start_load(path, ws)
+            return
+        self._end_load_status()
+        if self._closing:
+            return
+        if res is None:
+            self.statusBar().showMessage("Opening was cancelled", 8000)
+            return
+        path, ws = pending if pending else (res.path, None)
+        exc = res.error
+        if isinstance(exc, NotVBError):
             self._not_vb(path, exc)
             return
-        except (OSError, PEError) as exc:
-            QMessageBox.critical(self, "Cannot open file", str(exc))
+        if exc is not None:
+            if isinstance(exc, (OSError, PEError)):
+                QMessageBox.critical(self, "Cannot open file", str(exc))
+            else:
+                QMessageBox.critical(self, "Cannot open file", f"{type(exc).__name__}: {exc}")
             return
-        p = self.project
-        self.procs = collect_procedures(p)
-        self.disasm = Disassembler(p.image) if p.is_native else None
-        self.setWindowTitle(f"vbdec - {p.name or path}")
-        self.statusBar().showMessage(
-            f"{p.vb_version} · {p.code_type} · {len(p.objects)} objects · {len(self.procs)} procedures"
-            + (f" · {len(p.warnings)} warnings" if p.warnings else "")
-        )
-        from ..packers import detect
+        self._apply_load(res, path, ws)
 
-        try:
-            self.protection = detect(p.image, p)
-            protection = "\n\nProtection\n" + self.protection.text()
-        except Exception as exc:  # detection is extra information
-            self.protection, protection = None, f"\n\nProtection: not checked ({exc})"
-        self.summary.setPlainText(format_text(p) + protection)
+    def _apply_load(self, res: LoadResult, path: str, ws) -> None:
+        self.project = p = res.project
+        self.procs = res.procs
+        self.disasm = res.disasm
+        self.setWindowTitle(f"vbdec - {p.name or path}")
+        self.protection = res.protection
+        self.summary.setPlainText(res.summary + res.protection_text)
         self._asm_lines.clear()
-        self._make_resolver()
-        self._make_sources()
+        self._notes.clear()
+        self.calls = res.calls
+        self.sources = res.sources
+        self.cs_conv = res.cs_conv
+        self.preloaded_strings = res.strings if p.is_native else None
         self.current_ip = None
         self.debug.project_loaded()
         self.patch.project_loaded()
@@ -463,6 +566,18 @@ class MainWindow(QMainWindow):
         self.compare.project_loaded()
         self._populate_tree()
         self.project_ctl.loaded(path, ws)
+        if self.sources is not None:
+            self.sources.workspace = self.project_ctl.ws
+        cw = self.project_ctl.ws
+        if cw is not None and (cw.proc_names or cw.names or cw.proc_comments):
+            self.rebuild_csharp()  # the translation should use the project's renames
+        forms = sum(1 for o in p.objects if o.form is not None)
+        msg = (f"{p.vb_version} · {p.code_type} · {forms} forms · {len(p.objects)} objects · "
+               f"{len(self.procs)} procedures · opened in {res.seconds:.1f} s"
+               + (f" · {len(p.warnings)} warnings" if p.warnings else ""))
+        if res.warnings:
+            msg += " · " + "; ".join(res.warnings)
+        self.statusBar().showMessage(msg)
 
     def _populate_tree(self) -> None:
         p = self.project
@@ -554,36 +669,6 @@ class MainWindow(QMainWindow):
         except PCodeError:
             return hexdump(self.project.image, pr.body_start, pr.body_size)
 
-    def _make_resolver(self) -> None:
-        """Set up naming of object calls (Me.Caption, Text1.Text = …)."""
-        self._notes.clear()
-        self.calls = None
-        p = self.project
-        if p is None:
-            return
-        try:
-            tables = MemberTables.builtin()
-            if self.typelib_path:
-                tables.add_typelib(self.typelib_path)
-            self.calls = ObjectCallResolver(p, self.procs, tables)
-        except Exception as exc:  # naming is a help, never a reason to fail loading
-            self.statusBar().showMessage(f"Object calls are not named: {exc}")
-
-    def _make_sources(self) -> None:
-        """Decompiled VB for the Source tab, and the C# translation built from it."""
-        p = self.project
-        self.sources = None
-        self.cs_conv = None
-        if p is None:
-            return
-        try:
-            self.sources = SourceBuilder(p, self.procs, resolver=self.calls)
-        except Exception as exc:  # the Source tab then shows declarations only
-            self.statusBar().showMessage(f"Procedures are not decompiled: {exc}")
-        if self.sources is not None and getattr(self, "project_ctl", None) is not None:
-            self.sources.workspace = self.project_ctl.ws
-        self.rebuild_csharp()
-
     def rebuild_csharp(self) -> None:
         p = self.project
         try:
@@ -602,11 +687,11 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Cannot read type library", str(exc))
             return
         self.typelib_path = path
-        self._make_resolver()
-        self._make_sources()
-        self.xrefs.project_loaded()
+        if self.project is not None and self.project.image.path:
+            # decompile again with the new names, in the background like any open
+            self._start_load(self.project.image.path, self.project_ctl.ws)
+            return
         self.statusBar().showMessage(f"Member names from {path}")
-        self.refresh_assembly()
 
     def call_notes(self, pr: Procedure, lines) -> dict:
         """address -> CallInfo for the object calls of a native procedure."""
@@ -807,6 +892,9 @@ class MainWindow(QMainWindow):
         if self.project is not None and not self.project_ctl.maybe_save():
             event.ignore()
             return
+        self._closing = True
+        self._queued_load = None
+        self.loader.wait()
         super().closeEvent(event)
 
 
@@ -821,9 +909,12 @@ def run(path: str | None = None) -> int:
     if path:
         win.load(path)
     if os.environ.get("VBDEC_SELFTEST"):
-        # build check: start, open the file, show it, quit (exit code 0 when it loaded)
-        from PySide6.QtCore import QTimer
+        # build check: start, open the file in the background, show it, quit (exit code 0 when it loaded)
+        def check() -> None:
+            if win.loader.busy:
+                QTimer.singleShot(250, check)
+                return
+            app.exit(0 if path is None or win.project is not None else 3)
 
-        ok = path is None or win.project is not None
-        QTimer.singleShot(1500, lambda: app.exit(0 if ok else 3))
+        QTimer.singleShot(1500, check)
     return app.exec()

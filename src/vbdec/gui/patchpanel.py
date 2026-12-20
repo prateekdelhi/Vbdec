@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import os
-import re
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
@@ -111,21 +110,13 @@ class PatchController:
         self._fill_strings()
 
     def _fill_strings(self) -> None:
+        from .loader import native_strings
+
         win = self.win
-        found: dict[int, set[str]] = {}
-        if win.project.is_native and win.disasm:
-            for pr in win.procs:
-                try:
-                    lines = win.disasm.procedure(pr.address)
-                except PEError:
-                    continue
-                for ln in lines:
-                    if ln.comment[:1] not in ("'", '"'):
-                        continue
-                    for m in re.finditer(r"0x([0-9a-f]{6,8})", ln.operands):
-                        va = int(m.group(1), 16)
-                        if string_literal(win.project.image, va) is not None:
-                            found.setdefault(va, set()).add(pr.qualified_name)
+        found = getattr(win, "preloaded_strings", None)
+        if found is None:
+            found = native_strings(win.project, win.procs, win.disasm)
+        win.preloaded_strings = None
         self._filling = True
         self.strings.setRowCount(len(found))
         for r, va in enumerate(sorted(found)):

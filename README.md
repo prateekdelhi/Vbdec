@@ -211,6 +211,13 @@ vbdec search Program.exe --hex "FF 15 ?? ?? 40 00"  # byte pattern
 vbdec gui Program.exe           # desktop viewer (or: vbdec gui)
 ```
 
+The desktop viewer opens programs in the background, so the window keeps
+responding on large files. While it works, the status bar shows the current
+step (reading, finding procedures, decompiling `n of N` with the procedure's
+name, string literals, C#), the number of forms, objects and procedures, a
+progress bar, the elapsed time and a Cancel button. Opening another file while
+one is loading replaces it.
+
 ## Live debugger (Windows)
 
 Open a program, then use the **Debug** menu or toolbar:
