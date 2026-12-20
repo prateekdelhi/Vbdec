@@ -29,7 +29,7 @@ jobs:
       - name: Tests (including the live debugger engine on a real process)
         run: |
           python -m pytest -q -rs
-          python -m pytest -v tests/test_win32_engine.py
+          python -m pytest -v tests/test_win32_engine.py tests/test_win32_vb6.py
 
       - name: Build vbdec.exe (GUI) and vbdec-cli.exe
         run: |

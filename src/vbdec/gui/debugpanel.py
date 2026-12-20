@@ -143,6 +143,8 @@ class DebugController:
         self.a_pause = self._act("&Pause", "Ctrl+Alt+Break", self.pause)
         self.a_stop = self._act("S&top", "Shift+F5", self.stop)
         self.a_step = self._act("Step &into", "F11", self.step)
+        self.a_over = self._act("Step &over", "F10", self.step_over)
+        self.a_out = self._act("Step o&ut", "Shift+F11", self.step_out)
         self.a_cursor = self._act("&Run to cursor", "Ctrl+F10", self.run_to_cursor)
         self.a_bp = self._act("Toggle &breakpoint", "F9", self.toggle_breakpoint)
         self.a_panels = self._act("Show debug &panels", None, self.show_panels)
@@ -150,13 +152,14 @@ class DebugController:
         for a in (self.a_start, self.a_attach, self.a_pause, self.a_stop):
             m.addAction(a)
         m.addSeparator()
-        for a in (self.a_step, self.a_cursor, self.a_bp):
+        for a in (self.a_step, self.a_over, self.a_out, self.a_cursor, self.a_bp):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.a_panels)
         tb = QToolBar("Debug", self.win)
         tb.setObjectName("DebugToolbar")
-        for a in (self.a_start, self.a_pause, self.a_stop, self.a_step, self.a_cursor, self.a_bp):
+        for a in (self.a_start, self.a_pause, self.a_stop, self.a_step, self.a_over, self.a_out, self.a_cursor,
+                  self.a_bp):
             tb.addAction(a)
         self.win.addToolBar(tb)
 
@@ -179,6 +182,8 @@ class DebugController:
         self.a_pause.setEnabled(self.live and not self.stopped)
         self.a_stop.setEnabled(self.live)
         self.a_step.setEnabled(self.stopped)
+        self.a_over.setEnabled(self.stopped)
+        self.a_out.setEnabled(self.stopped)
         self.a_cursor.setEnabled(self.stopped)
         self.a_start.setText("&Continue" if self.live else "&Start")
 
@@ -256,6 +261,33 @@ class DebugController:
         if self.stopped:
             self.stop_info = None
             self.dbg.step_into()
+
+    def step_over(self) -> None:
+        """Like Step into, but a call runs to the instruction after it."""
+        if not self.stopped:
+            return
+        nxt = self.session.next_after_call(self.session.to_static(self.stop_info.address))
+        self.stop_info = None
+        if nxt is None:
+            self.dbg.step_into()
+        else:
+            self.dbg.run_to(self.session.to_runtime(nxt))
+
+    def step_out(self) -> None:
+        """Run until the current procedure returns to its caller."""
+        if not self.stopped:
+            return
+        try:
+            regs = self.dbg.registers(self.stop_info.thread_id)
+        except OSError as exc:
+            self._log(f"Cannot read the registers: {exc}")
+            return
+        ret = self.session.return_address(regs, self.dbg)
+        if not ret:
+            self.win.statusBar().showMessage("No caller found: use Continue")
+            return
+        self.stop_info = None
+        self.dbg.run_to(ret)
 
     def run_to_cursor(self) -> None:
         addr = self.win.assembly_cursor_address()

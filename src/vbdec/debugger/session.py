@@ -3,6 +3,8 @@ the variables, what is the call stack. Independent of the debug engine so it
 can be tested without Windows."""
 from __future__ import annotations
 
+import bisect
+
 import struct
 from dataclasses import dataclass
 
@@ -73,18 +75,45 @@ class Session:
         return self._frames[proc.address]
 
     def proc_at(self, static_addr: int) -> Procedure | None:
+        """The procedure whose code holds ``static_addr``.
+
+        Only the procedures starting just below the address are disassembled (and
+        cached): large programs have tens of thousands of procedures, and going
+        through all of them would hold up the window for minutes."""
         if self._ranges is None:
-            ranges = []
-            for p in self.procs:
-                ls = self.lines(p)
-                if ls:
-                    ranges.append((ls[0].address, ls[-1].address + len(ls[-1].raw), p))
-            self._ranges = sorted(ranges, key=lambda r: r[0])
+            self._ranges = sorted(((p.address, 0, p) for p in self.procs), key=lambda r: r[0])
+            self._starts = [r[0] for r in self._ranges]
+        k = bisect.bisect_right(self._starts, static_addr)
         best = None
-        for lo, hi, p in self._ranges:
-            if lo <= static_addr < hi and (best is None or lo > best[0]):
-                best = (lo, hi, p)
-        return best[2] if best else None
+        for lo, _hi, p in reversed(self._ranges[max(0, k - 8):k]):  # code can sit after a later start
+            ls = self.lines(p)
+            if ls and ls[0].address <= static_addr < ls[-1].address + len(ls[-1].raw) and \
+                    (best is None or lo > best[0]):
+                best = (lo, p)
+        return best[1] if best else None
+
+    def next_after_call(self, static_addr: int) -> int | None:
+        """For Step over: the address after the ``call`` at ``static_addr`` (None: not a call)."""
+        p = self.proc_at(static_addr)
+        if p is None:
+            return None
+        for ln in self.lines(p):
+            if ln.address == static_addr:
+                return ln.address + len(ln.raw) if ln.mnemonic == "call" else None
+        return None
+
+    def return_address(self, regs: dict[str, int], mem: Memory) -> int | None:
+        """For Step out: where the current procedure returns to (runtime address)."""
+        static = self.to_static(regs["eip"])
+        p = self.proc_at(static)
+        try:
+            if p is not None and static == p.address:  # before push ebp
+                return struct.unpack("<I", mem.read(regs["esp"], 4))[0]
+            if p is not None and static == p.address + 1:  # after push ebp, before mov ebp, esp
+                return struct.unpack("<I", mem.read(regs["esp"] + 4, 4))[0]
+            return struct.unpack("<I", mem.read(regs["ebp"] + 4, 4))[0]
+        except OSError:
+            return None
 
     def label(self, static_addr: int) -> str:
         p = self.proc_at(static_addr)

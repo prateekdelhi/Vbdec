@@ -144,3 +144,24 @@ def test_session_on_real_program():
     # relocated image
     s.set_runtime_base(p.image.image_base + 0x10000)
     assert s.to_static(s.to_runtime(inside)) == inside
+
+
+def test_session_navigation():
+    """proc_at only disassembles nearby procedures; Step over / Step out targets."""
+    from vbdec.vb6.project import open_file
+
+    p = open_file(str(SAMPLES / "UUID2.exe"))
+    procs = collect_procedures(p)
+    s = Session(p, procs)
+    load = next(x for x in procs if x.qualified_name == "frmUUID2.Form_Load")
+    lines = s.lines(load)
+    assert s.proc_at(lines[5].address) is load
+    assert len(s._lines) <= 9  # not every procedure
+    call = next(ln for ln in lines if ln.mnemonic == "call")
+    assert s.next_after_call(call.address) == call.address + len(call.raw)
+    assert s.next_after_call(lines[0].address) is None
+    mem = FakeMemory()
+    mem.put(0x1000, struct.pack("<I", 0x401234))
+    mem.put(0x2004, struct.pack("<I", 0x405678))
+    assert s.return_address({"eip": load.address, "esp": 0x1000, "ebp": 0}, mem) == 0x401234
+    assert s.return_address({"eip": lines[5].address, "esp": 0, "ebp": 0x2000}, mem) == 0x405678
