@@ -149,3 +149,31 @@ def test_typelib_errors():
         parse_typelib(b"not a type library")
     with pytest.raises(TypeLibError):
         parse_typelib(b"MSFT" + b"\x02\x00\x01\x00" + b"\xff" * 16)
+
+
+def test_derived_property_slots_match_measured():
+    """Property slots from the runtime's tables agree with every measured one."""
+    from vbdec.vb6.members import derived_properties
+    from vbdec.vb6.members_data import MEMBERS
+
+    derived = derived_properties()
+    checked = 0
+    for ctl, table in MEMBERS.items():
+        for off, (name, invoke) in table.items():
+            if invoke in ("get", "let") and off in derived.get(ctl, {}) and name != "ActiveForm":  # MDIForm
+                assert derived[ctl][off] == (name, invoke), (ctl, hex(off))
+                checked += 1
+    assert checked > 40
+    assert derived["TextBox"][0x5C] == ("BackColor", "let")
+
+
+def test_ado_tables():
+    from vbdec.vb6.members import MemberTables
+
+    t = MemberTables.builtin()
+    assert t.member("Connection15", 0x40) == ("Execute", "method")
+    assert t.arg_count("Connection15", 0x40) == (4, True)
+    assert t.member("Recordset15", 0x54) == ("Fields", "get")
+    assert t.returns("Recordset15", 0x54) == "Fields"
+    assert t.member("Field20", 0x34) == ("Value", "get")
+    assert t.iids["0000050E-0000-0010-8000-00AA006D2EA4"] == "Recordset15"

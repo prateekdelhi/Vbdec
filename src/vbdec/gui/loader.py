@@ -8,13 +8,17 @@ doing; the window shows that in its status bar and takes the finished result.
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
+
+
+# Above this many procedures the code is decompiled when it is shown, not while opening
+# (about 30 ms a procedure: 20,000 procedures would take ten minutes).
+LAZY_LIMIT = 3000
 
 
 class Cancelled(Exception):
@@ -43,6 +47,7 @@ class LoadResult:
     sources: Any = None
     cs_conv: Any = None
     strings: dict[int, set[str]] = field(default_factory=dict)
+    lazy: bool = False  # too many procedures to decompile up front: done when each is shown
     warnings: list[str] = field(default_factory=list)  # parts that failed but did not stop the load
     error: Exception | None = None
     seconds: float = 0.0
@@ -56,32 +61,44 @@ def object_counts(project) -> dict[str, int]:
 def native_strings(project, procs, disasm, step: Callable[[int, str], None] | None = None) -> dict[int, set[str]]:
     """String literals used by native procedures: address -> procedures that use it."""
     from ..patch import string_literal
-    from ..pe import PEError
 
     found: dict[int, set[str]] = {}
     if not (project.is_native and disasm):
         return found
+    is_string: dict[int, bool] = {}
     for i, pr in enumerate(procs):
         if step:
             step(i, pr.qualified_name)
         try:
-            lines = disasm.procedure(pr.address)
-        except PEError:
+            imms = disasm.flow_refs(pr.address)[1]
+        except Exception:  # a procedure that does not decode has no strings to list
             continue
-        for ln in lines:
-            if ln.comment[:1] not in ("'", '"'):
-                continue
-            for m in re.finditer(r"0x([0-9a-f]{6,8})", ln.operands):
-                va = int(m.group(1), 16)
-                if string_literal(project.image, va) is not None:
-                    found.setdefault(va, set()).add(pr.qualified_name)
+        for va in imms:
+            ok = is_string.get(va)
+            if ok is None:
+                ok = is_string[va] = (disasm.string_at(va) is not None
+                                      and string_literal(project.image, va) is not None)
+            if ok:
+                found.setdefault(va, set()).add(pr.qualified_name)
     return found
+
+
+def make_converter(project, procs, sources, lazy: bool):
+    """The C# translator; for large programs each object is translated when first shown."""
+    from ..convert.project import ProjectConverter, decompiled_sources
+
+    try:
+        if lazy and sources is not None:
+            objs = {o.name: o for o in project.objects}
+            return ProjectConverter(project, lambda name: sources.object_code(objs[name]))
+        return ProjectConverter(project, decompiled_sources(project, procs, sources))
+    except Exception:  # never block loading on the translator
+        return None
 
 
 def load_project(path: str, typelib: str | None = None, report: Callable[[Progress], None] | None = None,
                  cancel: threading.Event | None = None) -> LoadResult:
     """Everything the window needs about a program; no Qt widgets are touched."""
-    from ..convert.project import ProjectConverter, decompiled_sources
     from ..disasm import Disassembler
     from ..packers import detect
     from ..report import format_text
@@ -107,7 +124,8 @@ def load_project(path: str, typelib: str | None = None, report: Callable[[Progre
         res.project = p
         counts.update(object_counts(p))
         say("Finding procedures")
-        res.procs = procs = collect_procedures(p)
+        res.procs = procs = collect_procedures(
+            p, lambda done, total: say("Finding procedures in native code", done, total))
         counts["procedures"] = len(procs)
         res.disasm = Disassembler(p.image) if p.is_native else None
         say("Checking for packers")
@@ -129,7 +147,8 @@ def load_project(path: str, typelib: str | None = None, report: Callable[[Progre
             res.sources = SourceBuilder(p, procs, resolver=res.calls)
         except Exception as exc:
             res.warnings.append(f"Procedures are not decompiled: {exc}")
-        if res.sources is not None:
+        res.lazy = len(procs) > LAZY_LIMIT
+        if res.sources is not None and not res.lazy:
             failed = 0
             for i, pr in enumerate(procs):
                 say("Decompiling", i, len(procs), pr.qualified_name)
@@ -144,10 +163,7 @@ def load_project(path: str, typelib: str | None = None, report: Callable[[Progre
             res.strings = native_strings(p, procs, res.disasm,
                                          lambda i, name: say("Finding string literals", i, len(procs), name))
         say("Translating to C#", 0, 0)
-        try:
-            res.cs_conv = ProjectConverter(p, decompiled_sources(p, procs, res.sources))
-        except Exception:  # never block loading on the translator
-            res.cs_conv = None
+        res.cs_conv = make_converter(p, procs, res.sources, res.lazy)
     except Cancelled:
         raise
     except Exception as exc:

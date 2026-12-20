@@ -185,7 +185,10 @@ class Member(Expr):
         return ([self.obj] if self.obj is not None else []) + list(self.args)
 
     def render(self) -> str:
-        base = f"{self.obj.render()}.{self.name}" if self.obj is not None else self.name
+        if self.obj is not None and not self.name:  # control array element: Text1(i)
+            base = self.obj.render()
+        else:
+            base = f"{self.obj.render()}.{self.name}" if self.obj is not None else self.name
         if self.args:
             base += f"({', '.join(a.render() for a in self.args)})"
         return base

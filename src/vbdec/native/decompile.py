@@ -72,11 +72,31 @@ class NativeDecompiler:
             self._sigs[proc.address] = sig
             return sig
         rets = [ln for ln in lines if ln.mnemonic == "ret" and ln.operands]
-        nbytes = max((int(ln.operands, 0) for ln in rets), default=4)
-        n = max((nbytes - 4) // 4, 0)
+        sig.has_me = proc.obj.kind != "Module"
+        me = 1 if sig.has_me else 0
+        nbytes = max((int(ln.operands, 0) for ln in rets), default=4 * me)
+        n = max(nbytes // 4 - me, 0)
         # a Function copies its result into the last (hidden) parameter in the epilogue
-        last = 8 + 4 * n
-        if n >= 1:
+        last = 4 + 4 * (n + me)
+        if not sig.has_me:
+            # a module Function loads its result into eax (or st0) in the epilogue,
+            # between the exception frame's restore and ``ret``
+            for i, ln in enumerate(lines):
+                if ln.mnemonic != "ret":
+                    continue
+                for prev in reversed(lines[max(0, i - 9):i]):
+                    m = re.match(r"^(?:eax|ax), (?:dword|word) ptr \[ebp - (0x[0-9a-f]+|\d+)\]$", prev.operands)
+                    if prev.mnemonic in ("mov", "movsx", "movzx") and m:
+                        sig.is_function = sig.eax_return = True
+                        sig.ret_slot = -int(m.group(1), 0)
+                        break
+                    if prev.mnemonic == "fld" and re.match(r"^(?:dword|qword) ptr \[ebp - ", prev.operands):
+                        sig.is_function = sig.eax_return = True
+                        sig.ret_slot = -int(prev.operands.rsplit("- ", 1)[1].rstrip("]"), 0)
+                        break
+                if sig.eax_return:
+                    break
+        if n >= 1 and sig.has_me:
             for i in range(len(lines) - 1, -1, -1):
                 ln = lines[i]
                 m = re.match(r"^(?:dword|word|byte) ptr \[(e\w\w)\], (e?\w\w)$", ln.operands)
@@ -100,7 +120,7 @@ class NativeDecompiler:
                 sig.is_function = True
             elif not rec.returns and rec.invoke != 1 and n == len(rec.params):
                 sig.is_function = False
-        count = n - (1 if sig.is_function else 0)
+        count = n - (1 if sig.is_function and not sig.eax_return else 0)
         from ..vb6.components import stack_slots
 
         rec = sig.record
@@ -187,6 +207,7 @@ class NativeDecompiler:
         lifter = Lifter(self.project.image, self.dis.imports, notes, self.signature, self.dis,
                         proc.name, sig.params, sig.ret_slot,
                         {v.offset: v.name for v in proc.obj.public_vars})
+        lifter.has_me = sig.has_me
         lifter.class_names = {o.descriptor.lp_object_info: o.name for o in self.project.objects
                               if o.descriptor.lp_object_info}
         blocks = self._blocks(lines)

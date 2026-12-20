@@ -57,6 +57,14 @@ def _signed(sign: str, num: str) -> int:
     return _int(num) * (1 if sign == "+" else -1)
 
 
+# A control array: its accessor returns the array object, whose Item(Index) (vtable
+# +0x40) gives the control. ITEM is the member name of that call: rendered Text1(i).
+ARRAY_PREFIX = "ControlArray:"
+ARRAY_ITEM = 0x40
+ITEM = ""
+UNKNOWN = "?"  # target of a call on an object the resolver could not follow
+
+
 @dataclass(frozen=True)
 class ObjRef:
     """What a register or frame slot holds."""
@@ -77,6 +85,8 @@ class CallInfo:
     member: str = ""
     invoke: str = ""  # get / let / set / method
     procedure: Procedure | None = None  # a call to one of the program's own procedures
+    nargs: int | None = None  # values the call pushes besides the object, when the interface says
+    retval: bool = False  # the last of them receives the result (x = rs.GetRows(...))
 
     @property
     def shown(self) -> bool:
@@ -95,6 +105,7 @@ class ObjectLayout:
     method_base: int = 0
     base_iface: str = "Form"
     controls_end: int = 0x6F8  # control accessors are below this offset
+    arrays: set[str] = field(default_factory=set)  # control arrays (lower-case names)
 
 
 @dataclass
@@ -194,6 +205,8 @@ class ObjectCallResolver:
         if obj.form is not None:
             for c in obj.form.root.walk():
                 types[c.name.lower()] = c.type_name.split(".")[-1]
+        if obj.form is not None:
+            lay.arrays = {c.name.lower() for c in obj.form.root.walk() if c.array_index is not None}
         used: set[int] = set()
         for c in obj.controls:
             ctype = types.get(c.name.lower(), "")
@@ -315,15 +328,24 @@ class ObjectCallResolver:
                 if pos >= 10 and data[pos - 10] == 0x68 and data[pos - 5] == 0x68:
                     gvar = struct.unpack_from("<I", data, pos - 9)[0]
                     desc = struct.unpack_from("<I", data, pos - 4)[0]
-                    out.setdefault(gvar, self._new2_ref(desc))
+                    out.setdefault(gvar, self._new2_ref(desc, gvar))
                 pos = data.find(needle, pos + 1)
         return out
 
-    def _new2_ref(self, desc: int) -> ObjRef:
+    def _new2_ref(self, desc: int, gvar: int | None = None) -> ObjRef:
         other = self.by_info.get(desc)
         if other is not None:
             iface = other.kind if other.kind in DESIGNER_VTABLE_SIZE else "Form" if other.form is not None else ""
             return ObjRef("obj", other.name, iface, owner=other.name)
+        # another component's class (``Public cn As New ADODB.Connection``): the
+        # descriptor points at its CLSID (+4) and default interface IID (+8)
+        try:
+            iid = _guid(self.img, self.img.u32(desc + 8))
+        except PEError:
+            iid = None
+        iface = (self.iid_types.get(iid or "") or self.tables.iids.get(iid or "")) if iid else None
+        if iface and iface != "Global" and gvar is not None:
+            return ObjRef("obj", f"g_{gvar:X}", iface)
         return ObjRef("obj", "Global", "Global")
 
     # ---- analysis ------------------------------------------------------------------------
@@ -455,7 +477,7 @@ class ObjectCallResolver:
             elif name == "__vbaNew2" and len(stack) >= 2:
                 gvar, desc = stack[-2], stack[-1]
                 if gvar is not None and gvar.kind == "imm" and desc is not None and desc.kind == "imm":
-                    self.gvars.setdefault(gvar.value, self._new2_ref(desc.value))
+                    self.gvars.setdefault(gvar.value, self._new2_ref(desc.value, gvar.value))
             if not m:  # call reg: the disassembler cannot see which function this is
                 return CallInfo(ln.address, name, "", name, "runtime")
             return None
@@ -472,6 +494,10 @@ class ObjectCallResolver:
             return None
         off = _int(m.group(3) or "0")
         if vt is None or vt.kind != "vt" or vt.inner is None:
+            if off > 0x18 and m.group(3):
+                # an object we cannot follow (a parameter, an array element): a later
+                # __vbaHresultCheckObj may still name the member from its interface IID
+                return CallInfo(ln.address, f"{UNKNOWN}.[vtable+0x{off:X}]", UNKNOWN, "", "")
             return None
         target = vt.inner
         if target.owner and (lay is None or target.owner != lay.obj.name):
@@ -480,6 +506,8 @@ class ObjectCallResolver:
         if target.owner and lay is not None:
             if off in lay.controls:
                 cname, ctype = lay.controls[off]
+                if cname.lower() in lay.arrays:
+                    ctype = ARRAY_PREFIX + ctype  # the accessor gives the array; Item gives a control
                 if target.kind != "me":
                     cname = f"{target.name}.{cname}"
                 regs["eax"] = ObjRef("ctlref", cname, ctype)
@@ -499,6 +527,18 @@ class ObjectCallResolver:
         if off in (0x4, 0x8):
             return None  # AddRef / Release: reference counting, not program logic
         iface = target.iface
+        if iface.startswith(ARRAY_PREFIX):
+            if off != ARRAY_ITEM:
+                return CallInfo(ln.address, f"{target.name}.[ControlArray+0x{off:X}]", target.name, "", "")
+            # Item(Index, out control): stack = out, index, array
+            index = args[-1] if args else None
+            shown = str(index.value) if index is not None and index.kind == "imm" else "?"
+            ref = ObjRef("obj", f"{target.name}({shown})", iface[len(ARRAY_PREFIX):])
+            out = args[-2] if len(args) >= 2 else None
+            if out is not None and out.kind == "addr":
+                st.slots[out.value] = ref
+            st.regs["eax"] = ref
+            return CallInfo(ln.address, f"{target.name}({shown})", target.name, ITEM, "get")
         member = self.tables.member(iface, off) if iface else None
         if member is not None:
             return self._member_call(ln.address, target, iface, off, member, args, st)
@@ -525,6 +565,9 @@ class ObjectCallResolver:
         shown = "" if target.name == "Global" else target.name
         ci = CallInfo(address, describe(shown, mname, invoke, self._value(args, invoke, mname)),
                       target.name, mname, invoke)
+        counted = self.tables.arg_count(iface, off)
+        if counted:
+            ci.nargs, ci.retval = counted
         ret = self.tables.returns(iface, off)
         if ret:
             ref = ObjRef("obj", f"{shown}.{mname}" if shown else mname, ret)
@@ -550,7 +593,7 @@ class ObjectCallResolver:
             if not (_IMM.match(off_s) and _IMM.match(iid_s)):
                 continue
             off, iid = _int(off_s), _guid(self.img, _int(iid_s))
-            iface = self.iid_types.get(iid or "")
+            iface = self.iid_types.get(iid or "") or self.tables.iids.get(iid or "")
             if not iface:
                 continue
             for addr in reversed(recent[-6:]):
@@ -564,6 +607,9 @@ class ObjectCallResolver:
                         shown = "" if ci.target == "Global" else ci.target
                         ci.member, ci.invoke = mname, invoke
                         ci.text = describe(shown, mname, invoke)
+                        counted = self.tables.arg_count(iface, off)
+                        if counted:
+                            ci.nargs, ci.retval = counted
                     else:
                         ci.text = f"{ci.target}.[{iface}+0x{off:X}]"
                     break

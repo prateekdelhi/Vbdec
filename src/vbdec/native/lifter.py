@@ -114,6 +114,8 @@ class Signature:
     ret_slot: int | None = None
     record: object = None  # vbdec.vb6.components.ProcRecord when the object describes it
     decl: list | None = None  # ParamInfo per VB parameter (for the header), with the record
+    has_me: bool = True  # False for a standard module's procedure: no object pointer first
+    eax_return: bool = False  # a module Function returns its value in eax, not through a parameter
 
 
 class _Mem:
@@ -243,6 +245,7 @@ class Lifter:
         self.strings = strings  # Disassembler (string_at)
         self.proc_name = proc_name
         self.params = params
+        self.has_me = True  # set False for a standard module's procedure
         self.class_names: dict[int, str] = {}  # ObjectInfo address -> class name (for New)
         self.ret_slot = ret_slot
         self.defs: list[Def] = []
@@ -261,9 +264,10 @@ class Lifter:
     def slot_label(self, off: int) -> str:
         if self.ret_slot is not None and off == self.ret_slot:
             return self.proc_name
-        if off >= 0xC and (off - 0xC) // 4 < len(self.params) and off % 4 == 0:
-            return self.params[(off - 0xC) // 4]
-        if off == 8:
+        first = 0xC if self.has_me else 8
+        if off >= first and (off - first) // 4 < len(self.params) and off % 4 == 0:
+            return self.params[(off - first) // 4]
+        if off == 8 and self.has_me:
             return "Me"
         return slot_name(off)
 
@@ -333,10 +337,8 @@ class Lifter:
                 v.pin()
                 return Name(self.slot_label(off))
             return v
-        if off == 8:
+        if off == 8 and self.has_me:
             return Name("Me")
-        if off >= 0xC:
-            return Name(self.slot_label(off))
         return Name(self.slot_label(off))
 
     def deref(self, st: _State, base, off: int, size: int):
@@ -956,7 +958,10 @@ class Lifter:
         if info.procedure is not None:
             sig = self.signature_of(info.procedure)
             if sig is not None:
-                count = 1 + len(sig.params) + (1 if sig.is_function else 0)
+                count = (1 if sig.has_me else 0) + len(sig.params) + \
+                    (1 if sig.is_function and not sig.eax_return else 0)
+        elif info.nargs is not None:
+            count = 1 + info.nargs  # the interface gives the parameters
         elif info.invoke in ("get", "let", "set", "control"):
             count = 2 if info.invoke != "control" else 1
             if info.invoke != "control":
@@ -967,7 +972,8 @@ class Lifter:
             mine = [v for g, v in st.stack if g == st.gen]
             st.stack = [(g, v) for g, v in st.stack if g != st.gen]
             params = list(reversed(mine))
-        args = params[1:]
+        callee = self.signature_of(info.procedure) if info.procedure is not None else None
+        args = params if callee is not None and not callee.has_me and count is not None else params[1:]
         st.regs.pop("eax", None)
         if info.invoke == "control":
             st.regs["eax"] = Name(info.text)
@@ -975,18 +981,26 @@ class Lifter:
         if info.member in ("AddRef", "Release", "QueryInterface"):
             return
         obj = None if info.target in ("Global", "") else Name(info.target)
+        if info.target == "?" and params:
+            obj = self.deref_value(st, params[0]) or obj  # the object expression itself (p1, ...)
+        if "(?)" in info.target and params:
+            item = self._array_item(params[0])  # Text1(Index).SetFocus: the element's real index
+            if item is not None:
+                obj = item
         if info.procedure is not None:
             sig = self.signature_of(info.procedure)
             vals = args
             out = None
-            if sig is not None and sig.is_function and vals:
+            if sig is not None and sig.is_function and not sig.eax_return and vals:
                 out, vals = vals[-1], vals[:-1]
             if sig is not None and len(vals) > len(sig.params):
                 vals = vals[:len(sig.params)]
             argx = [self.deref_value(st, a) for a in vals]
             target = info.procedure.name if info.target == "Me" else f"{info.target}.{info.procedure.name}"
             expr = Call(target, argx)
-            if out is not None:
+            if sig is not None and sig.is_function and sig.eax_return:
+                st.regs["eax"] = self.result(st, blk, expr)  # Set rs = OpenRs(sql)
+            elif out is not None:
                 self.write_var(st, blk, out, expr)
             else:
                 blk.stmts.append(Stmt("expr", value=Call("Call " + target, argx)))
@@ -1017,7 +1031,29 @@ class Lifter:
             return
         # method or unknown member
         name = info.member or info.text.split(".")[-1]
+        if info.retval and args and isinstance(args[-1], Addr):
+            out = args[-1]  # x = obj.Method(...): the result is written through the last parameter
+            expr = Member(obj, name, self.member_args(st, args[:-1]))
+            d = self.new_def(("slot", out.off), expr, self.slot_label(out.off))
+            blk.writes.add(out.off)
+            self.slot_defs[out.off] = self.slot_defs.get(out.off, 0) + 1
+            blk.stmts.append(Stmt("def", d))
+            st.mem[out.off] = Ref(d)
+            st.var[out.off] = Ref(d)
+            return
         blk.stmts.append(Stmt("expr", value=Member(obj, name, self.member_args(st, args))))
+
+    @staticmethod
+    def _array_item(v) -> Expr | None:
+        """The ``Text1(i)`` expression a value holds, if it is a control array element."""
+        e = v
+        while isinstance(e, Ref):
+            if isinstance(e.d.expr, Member) and not e.d.expr.name and e.d.expr.obj is not None:
+                return e.d.expr
+            e = e.d.expr if isinstance(e.d.expr, Ref) else None
+        if isinstance(e, Member) and not e.name and e.obj is not None:
+            return e
+        return None
 
     def member_args(self, st: _State, args: list) -> list[Expr]:
         """Arguments of a COM member call; omitted optional arguments are left empty."""
@@ -1026,7 +1062,10 @@ class Lifter:
             if isinstance(a, _StackVar) or (isinstance(a, Addr) and self.is_variant(st, a)):
                 argx.append(self.variant(st, a))
             else:
-                argx.append(self.deref_value(st, a))
+                v = self.deref_value(st, a)
+                if isinstance(peek(v), Const) and isinstance(peek(v).value, int) and peek(v).value > 0x400000:
+                    v = self.str_arg(v)  # a String literal passed by address
+                argx.append(v)
         while argx and argx[-1] is None:
             argx.pop()
         return [x if x is not None else Name("") for x in argx]
@@ -1299,7 +1338,7 @@ class Lifter:
 
 
 # Properties that take an index: List(i), Selected(i), ...
-INDEXED = {"GetText": 1, "List": 1, "Selected": 1, "ItemData": 1, "TextMatrix": 2, "ColWidth": 1, "RowHeight": 1,
+INDEXED = {"": 1, "GetText": 1, "List": 1, "Selected": 1, "ItemData": 1, "TextMatrix": 2, "ColWidth": 1, "RowHeight": 1,
            "ListImages": 1, "Panels": 1, "Buttons": 1, "Nodes": 1, "ListItems": 1, "ColumnHeaders": 1}
 
 _KNOWN = {

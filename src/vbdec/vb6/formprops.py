@@ -212,6 +212,10 @@ def _runtime_table(cname: str) -> dict[int, tuple[str, str]]:
                     out[idx] = ("<client>", CLIENT)
                 elif row["name"] == "ScaleMode" and cb:
                     out[idx] = ("ScaleMode", SCALEMODE)
+                elif row["name"] == "Index":
+                    out[idx] = ("<index>", I16)  # array element number, kept in array_index
+                elif ser in (8, 10) and not cb:
+                    out[idx] = (row["name"], I32)  # Line X1/Y1/X2/Y2
                 elif ser in _SER_KINDS:
                     out[idx] = (row["name"], _SER_KINDS[ser])
     except OSError:

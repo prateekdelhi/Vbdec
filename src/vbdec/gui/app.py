@@ -58,7 +58,7 @@ from ..vb6.forms import FormControl
 from ..vb6.frm import write_frm
 from ..vb6.procedures import Procedure
 from ..vb6.project import NotVBError, VBObject, VBProject
-from .loader import LoadResult, ProjectLoader
+from .loader import LoadResult, ProjectLoader, make_converter
 from ..vb6.source import SourceBuilder, procedure_source
 from .csharp_view import CS_KEYWORDS, CSharpPane
 from .debugpanel import DebugController
@@ -238,6 +238,7 @@ class MainWindow(QMainWindow):
         self.cs_pane = CSharpPane(mono, (lambda d: VBHighlighter(d, THEMES["Light"]),
                                          lambda d: CSharpHighlighter(d, THEMES["Light"])))
         self.cs_conv: ProjectConverter | None = None
+        self.lazy = False  # large program: code is decompiled when shown
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.source, "Source")
@@ -557,6 +558,7 @@ class MainWindow(QMainWindow):
         self.calls = res.calls
         self.sources = res.sources
         self.cs_conv = res.cs_conv
+        self.lazy = res.lazy
         self.preloaded_strings = res.strings if p.is_native else None
         self.current_ip = None
         self.debug.project_loaded()
@@ -670,11 +672,7 @@ class MainWindow(QMainWindow):
             return hexdump(self.project.image, pr.body_start, pr.body_size)
 
     def rebuild_csharp(self) -> None:
-        p = self.project
-        try:
-            self.cs_conv = ProjectConverter(p, decompiled_sources(p, self.procs, self.sources))
-        except Exception:  # never block loading on the translator
-            self.cs_conv = None
+        self.cs_conv = make_converter(self.project, self.procs, self.sources, self.lazy)
 
     def _typelib_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

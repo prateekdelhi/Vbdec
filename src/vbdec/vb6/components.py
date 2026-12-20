@@ -37,6 +37,19 @@ def _info(project, name: str) -> TypeInfo | None:
 
 def event_names(project, obj_name: str) -> list[str]:
     """Declared events of a class or UserControl, in declaration order (by DISPID)."""
+    cache = getattr(project, "_vbdec_events", None)
+    if cache is None:
+        cache = {}
+        try:
+            project._vbdec_events = cache
+        except AttributeError:
+            pass
+    if obj_name not in cache:
+        cache[obj_name] = _event_names(project, obj_name)
+    return list(cache[obj_name])
+
+
+def _event_names(project, obj_name: str) -> list[str]:
     ti = _info(project, f"__{obj_name}")
     if ti is None:
         obj = next((o for o in project.objects if o.name == obj_name), None)

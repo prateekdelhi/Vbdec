@@ -36,7 +36,9 @@ def _kind(obj: VBObject) -> str:
 class ProjectConverter:
     """Holds the converters of every object so names resolve across forms and modules."""
 
-    def __init__(self, project: VBProject, sources: dict[str, str]):
+    def __init__(self, project: VBProject, sources):
+        """``sources``: VB text per object name, or a function that gives it on demand
+        (large programs: each object is decompiled and translated when first shown)."""
         self.project = project
         self.namespace = namespace_for(project.name)
         self.symbols = ProjectSymbols()
@@ -46,13 +48,24 @@ class ProjectConverter:
             self.symbols.modules[obj.name.lower()] = ms
         self.objects = {obj.name.lower(): obj for obj in project.objects}
         self.converters: dict[str, ModuleConverter] = {}
-        for obj in project.objects:
-            text = sources.get(obj.name, "")
-            self.converters[obj.name.lower()] = ModuleConverter(
-                obj.name, _kind(obj), text, self.symbols, self.namespace)
+        self._source_of = sources if callable(sources) else None
+        if self._source_of is None:
+            for obj in project.objects:
+                self._convert(obj, sources.get(obj.name, ""))
+
+    def _convert(self, obj: VBObject, text: str) -> ModuleConverter:
+        conv = self.converters[obj.name.lower()] = ModuleConverter(
+            obj.name, _kind(obj), text, self.symbols, self.namespace)
+        return conv
 
     def module(self, name: str) -> ModuleConverter:
-        return self.converters[name.lower()]
+        conv = self.converters.get(name.lower())
+        if conv is None:
+            obj = self.objects[name.lower()]
+            if self._source_of is None:
+                raise KeyError(name)
+            conv = self._convert(obj, self._source_of(obj.name))
+        return conv
 
     def code(self, name: str) -> str:
         return self.module(name).class_source()

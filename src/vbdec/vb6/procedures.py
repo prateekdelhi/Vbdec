@@ -1,6 +1,7 @@
 """Enumerate the procedures of a VB project and locate their code."""
 from __future__ import annotations
 
+import bisect
 import struct
 from dataclasses import dataclass
 
@@ -75,7 +76,8 @@ def _withevents_events(project: VBProject, obj, ctl) -> list[str] | None:
     return found[0] if len(found) == 1 else None
 
 
-def collect_procedures(project: VBProject) -> list[Procedure]:
+def collect_procedures(project: VBProject, progress=None) -> list[Procedure]:
+    """``progress(done, total)`` is called while native code is searched for module procedures."""
     img = project.image
     native = project.is_native
     procs: list[Procedure] = []
@@ -83,13 +85,13 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
         # Name event handlers <control>_<event>; unknown events keep their slot number.
         ctypes: dict[str, int] = {}
         if obj.form:
-            ctypes = {c.name: c.ctype for c in obj.form.root.walk()}
-            ctypes[obj.form.root.name] = CTYPE_FORM
+            ctypes = {c.name.lower(): c.ctype for c in obj.form.root.walk()}  # code may differ in case
+            ctypes[obj.form.root.name.lower()] = CTYPE_FORM
         event_names: dict[int, str] = {}
         native_events: list[tuple[str, int]] = []
         prog_ids: dict[str, str] = {}
         if obj.form:
-            prog_ids = {c.name: c.prog_id or "" for c in obj.form.root.walk()}
+            prog_ids = {c.name.lower(): c.prog_id or "" for c in obj.form.root.walk()}
         own_objects = {o.name.lower() for o in project.objects}
         for c in obj.controls:
             if c.name == "Form":
@@ -97,9 +99,9 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
             elif c.name in ("Class", "UserControl", "PropertyPage", "UserDocument", "MDIForm"):
                 ctype = c.name
             else:
-                ctype = ctypes.get(c.name)
+                ctype = ctypes.get(c.name.lower())
             hosted = None  # one of the project's own UserControls placed here
-            pid = prog_ids.get(c.name, "")
+            pid = prog_ids.get(c.name.lower(), "")
             if pid and pid.rsplit(".", 1)[-1].lower() in own_objects:
                 hosted = event_names_of(project, pid.rsplit(".", 1)[-1])
             iface_methods = None  # Implements: the interface's procedures, after 4 IUnknown-like slots
@@ -166,7 +168,7 @@ def collect_procedures(project: VBProject) -> list[Procedure]:
                 if p.obj is obj and p.method_index is None and p.address in link_of:
                     p.method_index = link_of[p.address]
     if native:
-        _discover_native(project, procs)
+        _discover_native(project, procs, progress)
     _name_sub_main(project, procs)
     return procs
 
@@ -195,7 +197,7 @@ def _iat_thunks(img: PEImage, names: set[str]) -> set[int]:
     return out
 
 
-def _discover_native(project: VBProject, procs: list[Procedure]) -> None:
+def _discover_native(project: VBProject, procs: list[Procedure], progress=None) -> None:
     """Procedures of native modules: a module has no method table, so its procedures are
     found in the code. Each one that has an error frame pushes ``__vbaExceptHandler`` in its
     prologue; the others are reached by direct calls from known code. They are given to the
@@ -234,16 +236,17 @@ def _discover_native(project: VBProject, procs: list[Procedure]) -> None:
     from ..disasm import Disassembler
 
     dis = Disassembler(img)
+    done = 0
     while todo:
         a = todo.pop()
+        done += 1
+        if progress is not None and done % 64 == 0:
+            progress(done, len(seen))
         try:
-            lines = dis.procedure(a)
+            targets = dis.call_targets(a)
         except Exception:
             continue
-        for ln in lines:
-            if ln.mnemonic != "call" or not ln.operands.startswith("0x"):
-                continue
-            t = int(ln.operands, 16)
+        for t in sorted(targets):
             if not lo <= t < hi or t in seen:
                 continue
             try:
@@ -258,15 +261,19 @@ def _discover_native(project: VBProject, procs: list[Procedure]) -> None:
     if not new:
         return
     # owner: the module whose place in the object order fits the address
-    owned = sorted((min(p.address for p in procs if p.obj is o), o) for o in project.objects
-                   if any(p.obj is o for p in procs))
+    first: dict[int, tuple[int, VBObject]] = {}
+    for p in procs:
+        cur = first.get(id(p.obj))
+        if cur is None or p.address < cur[0]:
+            first[id(p.obj)] = (p.address, p.obj)
+    owned = sorted(first.values(), key=lambda t: t[0])
+    starts = [addr for addr, _ in owned]
     order = {id(o): i for i, o in enumerate(project.objects)}
     counters: dict[int, int] = {}
     for a in new:
-        before = [o for addr, o in owned if addr <= a]
-        after = [o for addr, o in owned if addr > a]
-        lo_i = order[id(before[-1])] if before else -1
-        hi_i = order[id(after[0])] if after else len(project.objects)
+        k = bisect.bisect_right(starts, a)
+        lo_i = order[id(owned[k - 1][1])] if k else -1
+        hi_i = order[id(owned[k][1])] if k < len(owned) else len(project.objects)
         cands = [m for m in modules if lo_i < order[id(m)] < hi_i] or modules
         owner = cands[0]
         n = counters.get(id(owner), 0)

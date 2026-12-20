@@ -144,7 +144,10 @@ def entropy(data: bytes) -> float:
     if not data:
         return 0.0
     n = len(data)
-    return max(0.0, -sum(c / n * math.log2(c / n) for c in Counter(data).values()))
+    counts: Counter = Counter()
+    for i in range(0, n, 1 << 20):  # in pieces, so a GUI thread is not held up on large sections
+        counts.update(data[i:i + (1 << 20)])
+    return max(0.0, -sum(c / n * math.log2(c / n) for c in counts.values()))
 
 
 def _pattern(sig: str) -> re.Pattern:

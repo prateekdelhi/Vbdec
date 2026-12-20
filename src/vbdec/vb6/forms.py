@@ -283,7 +283,9 @@ def _read_value(r: _Reader, kind: str, frx: _FrxWriter) -> tuple[Any, FrxItem | 
         return f"<picture {n - 8} bytes>", item
     if kind == LIST:
         start = r.pos
-        count, _extra = r.unpack("HH")
+        count = r.unpack("H")
+        if count:  # longest item's length; an empty list stores only its count
+            r.unpack("H")
         items = [r.take(r.unpack("H")).decode("latin-1") for _ in range(count)]
         item = frx.add(r.data[start : r.pos])
         return items, item
@@ -324,6 +326,10 @@ def _parse_property_stream(ctl: FormControl, r: _Reader, end: int, frx: _FrxWrit
             ctl.unparsed = r.data[start:end]
             r.pos = end
             return
+        if name == "<index>":
+            if ctl.array_index is None:
+                ctl.array_index = value
+            continue
         if name == "<flags>":
             if value & 0x20:
                 ctl.properties.append(FormProperty("AutoRedraw", BOOL, True))
@@ -477,6 +483,15 @@ def _looks_like_block(data: bytes, p: int) -> bool:
         return False
     length = int.from_bytes(data[p : p + 2], "little")
     if length < 8:
+        return False
+    # the block's control name must be an identifier
+    q = p + 4 + (3 if data[p + 3] == 0x80 else 1)
+    if q + 2 > len(data):
+        return False
+    n = int.from_bytes(data[q : q + 2], "little")
+    name = data[q + 2 : q + 2 + n]
+    if not 0 < n <= 40 or len(name) != n or not (name[:1].isalpha() and
+                                                 all(c == 0x5F or chr(c).isalnum() for c in name)):
         return False
     try:
         _sep_offset(data, p, length, len(data))

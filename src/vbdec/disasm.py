@@ -1,6 +1,7 @@
 """x86 disassembly of native VB procedures, annotated with runtime/API names."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import capstone
@@ -12,6 +13,7 @@ MAX_INSNS = 20000
 # runtime functions that never return: code after a call to them belongs elsewhere
 NORETURN = {"__vbaErrorOverflow", "__vbaGenerateBoundsError", "__vbaFPException"}
 MAX_SPAN = 0x40000
+_HEX_IMM = re.compile(r"0x([0-9a-f]{6,8})")
 
 
 @dataclass
@@ -168,6 +170,105 @@ class Disassembler:
                 if insn.group(capstone.CS_GRP_CALL) and lines[pc].comment in NORETURN:
                     break
                 pc += insn.size
+
+    def call_targets(self, start: int) -> set[int]:
+        """Targets of the direct calls (``call rel32``) in the function at ``start``."""
+        return self.flow_refs(start)[0]
+
+    def flow_refs(self, start: int) -> tuple[set[int], set[int]]:
+        """Direct call targets and other address-sized immediates (string literals,
+        tables …) of the function at ``start``.
+
+        A light walk of the same control flow as :meth:`procedure`, without operand
+        details or comments: fast enough to run over tens of thousands of procedures.
+        Results are kept with the image, so a second pass (string literals after the
+        search for module procedures) costs nothing."""
+        cache = self.img.__dict__.setdefault("_vbdec_flow_refs", {})
+        if start not in cache:
+            cache[start] = self._flow_refs(start)
+        return cache[start]
+
+    def _flow_refs(self, start: int) -> tuple[set[int], set[int]]:
+        sec = self.img.section_for(start)
+        if sec is None:
+            return set(), set()
+        lite = getattr(self, "_lite", None)
+        if lite is None:
+            lite = self._lite = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+            self._secdata: dict[int, bytes] = {}
+        data = self._secdata.get(sec.va)
+        if data is None:
+            try:
+                data = self._secdata[sec.va] = self.img.read(sec.va, sec.raw_size)
+            except PEError:
+                return set(), set()
+        lo, hi = start, min(sec.va + len(data), start + MAX_SPAN)
+        seen: set[int] = set()
+        calls: set[int] = set()
+        self._imms: set[int] = set()
+        todo = [start]
+        count = 0
+        self._head: dict[int, Line] = {}
+        handlers_done = False
+        while count < MAX_INSNS:
+            if not todo:
+                if handlers_done:
+                    break
+                # On Error GoTo handlers, as in procedure()
+                handlers_done = True
+                todo = [a for a in self._vb_error_handlers(self._head, start).values()
+                        if lo <= a < hi and a not in seen]
+                continue
+            pc = todo.pop()
+            if pc in seen or not lo <= pc < hi:
+                continue
+            prev_push = None
+            stop = False
+            while not stop and lo <= pc < hi and pc not in seen and count < MAX_INSNS:
+                stop, pc, prev_push, count = self._lite_run(lite, data, sec.va, pc, hi, seen, calls, todo,
+                                                           lo, prev_push, count)
+        return calls, self._imms
+
+    def _lite_run(self, lite, data, base, pc, hi, seen, calls, todo, lo, prev_push, count):
+        """Decode up to 512 bytes from ``pc``; stop (True) at the end of the block."""
+        nxt = pc
+        for addr, size, mn, ops in lite.disasm_lite(data[pc - base:min(hi, pc + 512) - base], pc):
+            if addr in seen:
+                return True, addr, prev_push, count
+            nxt = addr + size
+            seen.add(addr)
+            count += 1
+            if len(self._head) < 30:
+                self._head[addr] = Line(addr, b"", mn, ops)
+            if mn == "call":
+                if ops.startswith("0x"):
+                    t = int(ops, 16)
+                    calls.add(t)
+                    if self.thunk_name(t) in NORETURN:
+                        return True, nxt, None, count
+                elif ops.startswith("dword ptr [0x"):
+                    if self.imports.get(int(ops[11:-1], 16)) in NORETURN:
+                        return True, nxt, None, count
+            elif mn == "ret" or mn == "retn":
+                return True, nxt, None, count
+            elif mn[0] == "j" or mn in ("loop", "loope", "loopne"):
+                if ops.startswith("0x"):
+                    t = int(ops, 16)
+                    if lo <= t < hi:
+                        todo.append(t)
+                if mn == "jmp":
+                    if prev_push is not None and lo <= prev_push < hi:
+                        todo.append(prev_push)  # VB's push continuation / jmp cleanup
+                    return True, nxt, None, count
+            prev_push = int(ops, 16) if mn == "push" and ops.startswith("0x") else None
+            if "0x" in ops:
+                for m in _HEX_IMM.finditer(ops):
+                    self._imms.add(int(m.group(1), 16))
+            if count >= MAX_INSNS:
+                return True, nxt, None, count
+        if nxt == pc:  # nothing decodes here
+            return True, pc, None, count
+        return False, nxt, prev_push, count
 
     def _jump_table(self, table: int, hist: list, lo: int, hi: int) -> list[int]:
         """Entries of a jump table; ``cmp reg, N`` before it bounds it to N + 1 entries."""
