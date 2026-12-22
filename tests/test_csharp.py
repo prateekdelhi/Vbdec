@@ -144,3 +144,35 @@ def test_generated_csharp_compiles(stem, decompiled_only, tmp_path):
     r = subprocess.run(["dotnet", "build", "-nologo", "-v", "q"], cwd=tmp_path, capture_output=True,
                        text=True, timeout=600, env={**os.environ, "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
     assert r.returncode == 0, r.stdout[-3000:]
+
+
+def test_call_to_module_procedure_by_module_name():
+    """`Program.Helper x` from a form (EasySol's C# export stopped on this)."""
+    p = open_file(os.path.join(SAMPLES, "pcode", "mdi", "mdi.exe"))
+    src = {
+        "Program": 'Attribute VB_Name = "Program"\nPublic Sub Helper(ByVal n As Long)\nEnd Sub\n',
+        "Frame": 'Private Sub Form_Load()\n  Program.Helper 5\n  Program.Nothing_Here 1\nEnd Sub\n',
+    }
+    conv = ProjectConverter(p, src)
+    out = conv.code("Frame")
+    assert "Program.Helper(5);" in out
+    files = conv.files()  # the whole export finishes
+    assert "Frame.cs" in files
+
+
+def test_one_bad_procedure_does_not_stop_the_export(monkeypatch):
+    from vbdec.convert import csharp
+
+    p = open_file(os.path.join(SAMPLES, "pcode", "mdi", "mdi.exe"))
+    conv = ProjectConverter(p, {"Program": "Public Sub A()\n  x = 1\nEnd Sub\nPublic Sub B()\nEnd Sub\n"})
+    real = csharp.ModuleConverter._emit_lines
+
+    def boom(self, lines):
+        if lines:
+            raise RuntimeError("broken")
+        return real(self, lines)
+
+    monkeypatch.setattr(csharp.ModuleConverter, "_emit_lines", boom)
+    out = conv.code("Program")
+    assert "could not translate this procedure (RuntimeError: broken)" in out
+    assert "// x = 1" in out and "void B()" in out

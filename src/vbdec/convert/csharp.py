@@ -854,7 +854,11 @@ class ModuleConverter:
             mod = self.project.modules.get(base.text.lower()) if base_node[0] == "id" else None
             if mod is not None and name.lower() in mod.public and mod.public[name.lower()].kind == "proc":
                 v = mod.public[name.lower()]
-                return self._proc_call(Var(f"{mod.name}.{v.name}", v.type, "proc"), args) if hasattr(v, "proc") else Expr(f"{mod.name}.{name}()")
+                if not hasattr(v, "proc"):
+                    return Expr(f"{mod.name}.{v.name}({', '.join(e.text for e in self._args(args))})")
+                q = Var(f"{mod.name}.{v.name}", v.type, "proc")
+                q.proc = v.proc
+                return self._proc_call(q, args)
             if mod is None and base.type == "object":
                 b = f"((dynamic){base.text})"
             else:
@@ -973,6 +977,27 @@ class ModuleConverter:
         return Expr(f"{a.at(prec)} {csop} {b.at(prec + 1)}", "bool", prec)
 
     # ---- statements -------------------------------------------------------------------------
+    def _convert_proc_safely(self, proc) -> list[str]:
+        """convert_proc, or (when it fails) the procedure with an empty body and its VB code
+        as comments, so one procedure never stops the whole C# export."""
+        try:
+            return self.convert_proc(proc)
+        except Exception as exc:
+            self.todo += 1
+            body = proc.body
+            proc.body = []
+            try:
+                out = self.convert_proc(proc)
+            except Exception:
+                out = [f"// {proc.name}: could not translate ({type(exc).__name__}: {exc})"]
+                return out + [f"// {code}" for code, _c in body if code]
+            finally:
+                proc.body = body
+            k = out.index("{") + 1 if "{" in out else len(out)
+            note = [INDENT + f"// TODO: could not translate this procedure ({type(exc).__name__}: {exc})"]
+            note += [INDENT + f"// {code}" for code, _c in body if code]
+            return out[:k] + note + out[k:]
+
     def convert_proc(self, proc: ProcInfo) -> list[str]:
         self.cur_proc = proc
         self.proc_locals = {}
@@ -1112,7 +1137,7 @@ class ModuleConverter:
     def _statement(self, stmt: str, comment: str | None = None) -> None:
         try:
             self._statement_inner(stmt, comment)
-        except (ParseError, IndexError, KeyError, ValueError) as exc:
+        except Exception as exc:  # one statement the translator can't handle never stops the file
             self.todo += 1
             self._emit(f"// TODO: {stmt}", f" ({exc})" if not comment else comment)
 
@@ -1816,7 +1841,7 @@ class ModuleConverter:
             ]
         body += self.declarations()
         for proc in self.procs:
-            body += self.convert_proc(proc) + [""]
+            body += self._convert_proc_safely(proc) + [""]
         for c in getattr(self, "trailing_comments", []):
             body.append(f"// {c}".rstrip() if c else "")
         while body and body[-1] == "":
@@ -1839,7 +1864,7 @@ class ModuleConverter:
     def procedure_source(self, name: str) -> str:
         for proc in self.procs:
             if proc.name.lower() == name.lower():
-                return "\n".join(self.convert_proc(proc)) + "\n"
+                return "\n".join(self._convert_proc_safely(proc)) + "\n"
         raise KeyError(name)
 
 
